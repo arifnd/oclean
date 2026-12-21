@@ -1,0 +1,16 @@
+# Go build and test artifacts
+/oclean
+dist/
+*.test
+*.out
+coverage.*
+
+# Python leftovers from the upstream project
+*.egg-info/
+__pycache__/
+
+# Local task planning files
+/tasks/
+
+# Local documentation drafts
+/docs/
