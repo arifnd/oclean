@@ -19,6 +19,9 @@ Initial release.
   via `--version` / `version`; built-in help.
 - Typed errors, centralized exit codes, standard-library terminal detection,
   and Makefile build/release/version stamping.
+- Tag-triggered GitHub Release workflow publishing prebuilt Linux, macOS, and
+  Windows binaries on amd64 and arm64 with SHA-256 checksums and changelog
+  release notes.
 
 ### Security
 

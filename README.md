@@ -29,6 +29,22 @@ Credit for the original idea, safety flow, and report concept goes to the upstre
 
 Built-in help: `oclean --help`, `oclean analyze --help`, `oclean vacuum --help`. Check the build version with `oclean --version` or `oclean version`. Release history is in [CHANGELOG.md](CHANGELOG.md).
 
+## Download
+
+Prebuilt binaries for Linux, macOS, and Windows (amd64 and arm64) are attached to each tagged release on the repository's GitHub Releases page. Each release publishes:
+
+- `oclean_<version>_<os>_<arch>.tar.gz` for Linux/macOS, or `.zip` for Windows, containing the binary, `LICENSE`, and `README.md`
+- `checksums.txt` with SHA-256 hashes for every archive
+
+Verify the archive before running it:
+
+```bash
+sha256sum -c checksums.txt           # Linux
+shasum -a 256 -c checksums.txt       # macOS
+```
+
+On Windows, compare `Get-FileHash <archive> -Algorithm SHA256` with the matching line in `checksums.txt`. Then extract the archive and run `oclean --version` to confirm it matches the release tag.
+
 ## Build and run
 
 Requires Go 1.27+ (`go.mod`). SQLite is pure Go (`modernc.org/sqlite`); no C compiler/CGO.
@@ -141,6 +157,7 @@ oclean vacuum --no-backup --force   # irreversible
 ```bash
 make build
 make release VERSION=v0.1.0
+make release-check VERSION=v0.1.0
 make test
 make vet
 make cover       # coverage gate: 85%
@@ -150,6 +167,15 @@ make staticcheck # staticcheck
 ```
 
 CI (`.github/workflows/ci.yml`) runs formatting, vet, `go test -race -shuffle=on`, the 85% coverage gate, `govulncheck`, `gosec`, `staticcheck`, a build, and `--help` smoke tests. Tests are hermetic and use temporary synthetic databases only.
+
+## Releasing
+
+1. Update `CHANGELOG.md` with a dated `[X.Y.Z]` section, commit it, then create and push a SemVer tag: `git tag -a vX.Y.Z -m "vX.Y.Z"` and `git push origin vX.Y.Z`.
+2. The `Release` workflow builds Linux, macOS, and Windows archives for amd64 and arm64, generates `checksums.txt`, extracts release notes from the matching `CHANGELOG.md` section (falling back to generated notes), and publishes a non-draft GitHub Release titled with the tag. Re-running the workflow for the same tag intentionally replaces assets and refreshes notes.
+3. For a dry run without publishing, start the `Release` workflow manually (`workflow_dispatch`); it builds and uploads workflow artifacts only.
+4. After pushing a real tag, wait for the `Release` workflow to finish, then verify the release title, notes, all six archives, and `checksums.txt`. Download one archive, verify its checksum, confirm `oclean --version` matches the tag, and run help plus `analyze` against a synthetic database only.
+
+Local preflight: `make release-check VERSION=v0.1.0` builds the stripped binary, verifies `--version` and help smoke checks, and confirms `CHANGELOG.md` has the matching version section.
 
 Layout: `cmd/oclean` entrypoint; `internal/oclean` CLI, formatting, stats, analyze, staged vacuum, swap/disk helpers, and synthetic tests.
 

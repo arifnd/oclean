@@ -6,13 +6,32 @@ GOVULNCHECK_VERSION ?= v1.11.0
 STATICCHECK_VERSION ?= v0.8.2
 GOSEC_VERSION ?= v2.30.0
 
-.PHONY: build release test test-race vet fmt fmt-check cover smoke security staticcheck ci-local clean
+.PHONY: build release release-check test test-race vet fmt fmt-check cover smoke security staticcheck ci-local clean
 
 build:
 	go build -ldflags "$(VERSION_LDFLAGS)" -o $(BINARY) ./cmd/oclean
 
 release:
 	go build -ldflags "-s -w $(VERSION_LDFLAGS)" -o $(BINARY) ./cmd/oclean
+
+release-check: release
+	@version="$(VERSION)"; \
+	case "$$version" in \
+		v[0-9]*.[0-9]*.[0-9]*) ;; \
+		*) echo "VERSION must be a v-prefixed SemVer tag (for example VERSION=v0.1.0)" >&2; exit 1 ;; \
+	esac; \
+	got="$$(./$(BINARY) --version)"; \
+	if [ "$$got" != "oclean $$version" ]; then \
+		echo "version mismatch: got '$$got', want 'oclean $$version'" >&2; exit 1; \
+	fi; \
+	./$(BINARY) --help >/dev/null; \
+	./$(BINARY) analyze --help >/dev/null; \
+	./$(BINARY) vacuum --help >/dev/null; \
+	ver="$${version#v}"; \
+	if ! awk -v ver="$$ver" 'index($$0, "## [" ver "]") == 1 { found = 1 } END { exit found ? 0 : 1 }' CHANGELOG.md; then \
+		echo "CHANGELOG.md has no [$$ver] section" >&2; exit 1; \
+	fi; \
+	echo "release check passed for $$version"
 
 test:
 	go test ./...
