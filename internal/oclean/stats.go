@@ -5,9 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
-	"path/filepath"
 
 	_ "modernc.org/sqlite"
 )
@@ -293,52 +291,6 @@ func (h historyTables) lookup(key string) (string, bool) {
 		return h.Part, true
 	}
 	return key, false
-}
-
-func fileDSN(dbPath string) (string, error) {
-	abs, err := filepath.Abs(dbPath)
-	if err != nil {
-		return "", fmt.Errorf("resolve database path %q: %w", dbPath, err)
-	}
-	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
-	return u.String(), nil
-}
-
-func listTables(ctx context.Context, conn *sql.Conn) (map[string]bool, error) {
-	rows, err := conn.QueryContext(ctx, "SELECT name FROM sqlite_master WHERE type = 'table'")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	tables := make(map[string]bool)
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		tables[name] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return tables, nil
-}
-
-func queryIntPragma(ctx context.Context, conn *sql.Conn, name string) (int64, error) {
-	var v int64
-	if err := conn.QueryRowContext(ctx, "PRAGMA "+name).Scan(&v); err != nil {
-		return 0, err
-	}
-	return v, nil
-}
-
-func queryStringPragma(ctx context.Context, conn *sql.Conn, name string) (string, error) {
-	var v string
-	if err := conn.QueryRowContext(ctx, "PRAGMA "+name).Scan(&v); err != nil {
-		return "", err
-	}
-	return v, nil
 }
 
 func collectSessionAge(ctx context.Context, conn *sql.Conn, query string) ([]SessionAgeBucket, error) {
