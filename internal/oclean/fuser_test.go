@@ -1,17 +1,19 @@
 package oclean
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
-func installFakeFuser(t *testing.T, script string) {
+func installFakeFuser(t *testing.T, script string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("fake fuser uses a POSIX shell script")
@@ -22,7 +24,7 @@ func installFakeFuser(t *testing.T, script string) {
 	if err := os.WriteFile(fuserPath, []byte(content), 0o755); err != nil {
 		t.Fatalf("write fake fuser: %v", err)
 	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return fuserPath
 }
 
 func TestFuserCheckerParsesPIDsAndExitCodes(t *testing.T) {
@@ -61,8 +63,8 @@ func TestFuserCheckerParsesPIDsAndExitCodes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			installFakeFuser(t, tt.script)
-			pids, err := (FuserChecker{}).Check(context.Background(), "/tmp/fake.db")
+			fuserPath := installFakeFuser(t, tt.script)
+			pids, err := (FuserChecker{Executable: fuserPath}).Check(context.Background(), "/tmp/fake.db")
 			if err != nil {
 				t.Fatalf("Check returned error: %v", err)
 			}
@@ -81,10 +83,9 @@ func TestFuserCheckerParsesPIDsAndExitCodes(t *testing.T) {
 
 func TestFuserCheckerMissingBinary(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("PATH lookup behavior differs on Windows")
+		t.Skip("trusted path lookup differs on Windows")
 	}
-	t.Setenv("PATH", t.TempDir())
-	pids, err := (FuserChecker{}).Check(context.Background(), "/tmp/fake.db")
+	pids, err := (FuserChecker{trustedDirs: []string{t.TempDir()}}).Check(context.Background(), "/tmp/fake.db")
 	if err != nil {
 		t.Fatalf("Check returned error for missing fuser: %v", err)
 	}
@@ -93,13 +94,38 @@ func TestFuserCheckerMissingBinary(t *testing.T) {
 	}
 }
 
+func TestFuserCheckerIgnoresUntrustedPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("trusted path lookup differs on Windows")
+	}
+	marker := filepath.Join(t.TempDir(), "ran")
+	fakeDir := t.TempDir()
+	fakePath := filepath.Join(fakeDir, "fuser")
+	script := "#!/bin/sh\ntouch " + marker + "\nprintf '4242\\n'\n"
+	if err := os.WriteFile(fakePath, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake fuser: %v", err)
+	}
+	t.Setenv("PATH", fakeDir)
+
+	pids, err := (FuserChecker{trustedDirs: []string{t.TempDir()}}).Check(context.Background(), "/tmp/fake.db")
+	if err != nil {
+		t.Fatalf("Check returned error: %v", err)
+	}
+	if pids != nil {
+		t.Fatalf("pids = %#v, want nil when only an untrusted fuser exists on PATH", pids)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("untrusted fuser on PATH was executed (marker stat err=%v)", err)
+	}
+}
+
 func TestFuserCheckerTimeout(t *testing.T) {
-	installFakeFuser(t, "while :; do :; done\n")
+	fuserPath := installFakeFuser(t, "while :; do :; done\n")
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 
 	start := time.Now()
-	pids, err := (FuserChecker{}).Check(ctx, "/tmp/fake.db")
+	pids, err := (FuserChecker{Executable: fuserPath}).Check(ctx, "/tmp/fake.db")
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("Check returned error on timeout: %v", err)
@@ -113,15 +139,61 @@ func TestFuserCheckerTimeout(t *testing.T) {
 }
 
 func TestFuserCheckerCanceledContext(t *testing.T) {
-	installFakeFuser(t, "printf '1\\n'\n")
+	fuserPath := installFakeFuser(t, "printf '1\\n'\n")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	pids, err := (FuserChecker{}).Check(ctx, "/tmp/fake.db")
+	pids, err := (FuserChecker{Executable: fuserPath}).Check(ctx, "/tmp/fake.db")
 	if pids != nil {
 		t.Errorf("pids = %#v, want nil for canceled context", pids)
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
+	}
+}
+
+func TestVacuumAbortsWhenTrustedFuserUnavailable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("trusted path lookup differs on Windows")
+	}
+	marker := filepath.Join(t.TempDir(), "ran")
+	fakeDir := t.TempDir()
+	fakePath := filepath.Join(fakeDir, "fuser")
+	script := "#!/bin/sh\ntouch " + marker + "\nexit 0\n"
+	if err := os.WriteFile(fakePath, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake fuser: %v", err)
+	}
+	t.Setenv("PATH", fakeDir)
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
+	db := openTestDB(t, path)
+	makeLegacyFixture(t, db)
+	_ = db.Close()
+	beforeBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read db before: %v", err)
+	}
+
+	r, _, errOut := newTestRunner("", FuserChecker{trustedDirs: []string{t.TempDir()}})
+	code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force"})
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 (stderr %q)", code, errOut.String())
+	}
+	if stderr := errOut.String(); !strings.Contains(stderr, "Could not verify whether the database is in use") || !strings.Contains(stderr, "--skip-fuser") {
+		t.Errorf("stderr missing fuser unavailable guidance:\n%s", stderr)
+	}
+	afterBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read db after: %v", err)
+	}
+	if !bytes.Equal(beforeBytes, afterBytes) {
+		t.Errorf("database bytes changed after failed fuser check")
+	}
+	if names := readDirNames(t, dir); len(names) != 1 || names[0] != "test.db" {
+		t.Errorf("directory contents = %v, want only test.db", names)
+	}
+	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+		t.Fatalf("untrusted fuser on PATH was executed (marker stat err=%v)", statErr)
 	}
 }

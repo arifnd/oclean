@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-func installFakePgrep(t *testing.T, script string) {
+func installFakePgrep(t *testing.T, script string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("fake pgrep uses a POSIX shell script")
@@ -24,7 +24,7 @@ func installFakePgrep(t *testing.T, script string) {
 	if err := os.WriteFile(pgrepPath, []byte(content), 0o755); err != nil {
 		t.Fatalf("write fake pgrep: %v", err)
 	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return pgrepPath
 }
 
 func TestVacuumAbortsWhenOpenCodeRunning(t *testing.T) {
@@ -261,13 +261,13 @@ func TestHelpMentionsRunningOpenCodeGuard(t *testing.T) {
 
 func TestPgrepOpenCodeChecker(t *testing.T) {
 	t.Run("matches exact name case-insensitively and parses pids", func(t *testing.T) {
-		installFakePgrep(t, `if [ "$1" = "-i" ] && [ "$2" = "-x" ] && [ "$3" = "opencode" ]; then
+		pgrepPath := installFakePgrep(t, `if [ "$1" = "-i" ] && [ "$2" = "-x" ] && [ "$3" = "opencode" ]; then
 	printf '4242 99\n'
 else
 	exit 9
 fi
 `)
-		pids, err := (PgrepOpenCodeChecker{}).Check(context.Background())
+		pids, err := (PgrepOpenCodeChecker{Executable: pgrepPath}).Check(context.Background())
 		if err != nil {
 			t.Fatalf("Check: %v", err)
 		}
@@ -277,8 +277,8 @@ fi
 	})
 
 	t.Run("exit 1 with no output means no process", func(t *testing.T) {
-		installFakePgrep(t, "exit 1\n")
-		pids, err := (PgrepOpenCodeChecker{}).Check(context.Background())
+		pgrepPath := installFakePgrep(t, "exit 1\n")
+		pids, err := (PgrepOpenCodeChecker{Executable: pgrepPath}).Check(context.Background())
 		if err != nil {
 			t.Fatalf("Check: %v", err)
 		}
@@ -288,8 +288,8 @@ fi
 	})
 
 	t.Run("success with no output means no process", func(t *testing.T) {
-		installFakePgrep(t, "exit 0\n")
-		pids, err := (PgrepOpenCodeChecker{}).Check(context.Background())
+		pgrepPath := installFakePgrep(t, "exit 0\n")
+		pids, err := (PgrepOpenCodeChecker{Executable: pgrepPath}).Check(context.Background())
 		if err != nil {
 			t.Fatalf("Check: %v", err)
 		}
@@ -299,8 +299,8 @@ fi
 	})
 
 	t.Run("exit 1 with output still returns pids", func(t *testing.T) {
-		installFakePgrep(t, "printf '55\\n'\nexit 1\n")
-		pids, err := (PgrepOpenCodeChecker{}).Check(context.Background())
+		pgrepPath := installFakePgrep(t, "printf '55\\n'\nexit 1\n")
+		pids, err := (PgrepOpenCodeChecker{Executable: pgrepPath}).Check(context.Background())
 		if err != nil {
 			t.Fatalf("Check: %v", err)
 		}
@@ -310,8 +310,8 @@ fi
 	})
 
 	t.Run("nonzero exit with stderr is an error", func(t *testing.T) {
-		installFakePgrep(t, "printf 'boom\\n' >&2\nexit 2\n")
-		pids, err := (PgrepOpenCodeChecker{}).Check(context.Background())
+		pgrepPath := installFakePgrep(t, "printf 'boom\\n' >&2\nexit 2\n")
+		pids, err := (PgrepOpenCodeChecker{Executable: pgrepPath}).Check(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "pgrep failed (exit 2): boom") {
 			t.Errorf("err = %v, want pgrep failure with stderr", err)
 		}
@@ -321,8 +321,8 @@ fi
 	})
 
 	t.Run("nonzero exit without stderr is an error", func(t *testing.T) {
-		installFakePgrep(t, "exit 2\n")
-		_, err := (PgrepOpenCodeChecker{}).Check(context.Background())
+		pgrepPath := installFakePgrep(t, "exit 2\n")
+		_, err := (PgrepOpenCodeChecker{Executable: pgrepPath}).Check(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "pgrep failed (exit 2)") {
 			t.Errorf("err = %v, want pgrep failure", err)
 		}
@@ -330,10 +330,9 @@ fi
 
 	t.Run("missing pgrep fails closed", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
-			t.Skip("PATH lookup behavior differs on Windows")
+			t.Skip("trusted path lookup differs on Windows")
 		}
-		t.Setenv("PATH", t.TempDir())
-		pids, err := (PgrepOpenCodeChecker{}).Check(context.Background())
+		pids, err := (PgrepOpenCodeChecker{trustedDirs: []string{t.TempDir()}}).Check(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "pgrep is not available") {
 			t.Errorf("err = %v, want pgrep unavailable error", err)
 		}
@@ -343,11 +342,11 @@ fi
 	})
 
 	t.Run("timeout fails closed", func(t *testing.T) {
-		installFakePgrep(t, "while :; do :; done\n")
+		pgrepPath := installFakePgrep(t, "while :; do :; done\n")
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
 		start := time.Now()
-		pids, err := (PgrepOpenCodeChecker{}).Check(ctx)
+		pids, err := (PgrepOpenCodeChecker{Executable: pgrepPath}).Check(ctx)
 		if err == nil || !strings.Contains(err.Error(), "timed out") {
 			t.Errorf("err = %v, want timeout error", err)
 		}
@@ -360,10 +359,10 @@ fi
 	})
 
 	t.Run("canceled context fails closed", func(t *testing.T) {
-		installFakePgrep(t, "printf '1\\n'\n")
+		pgrepPath := installFakePgrep(t, "printf '1\\n'\n")
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		pids, err := (PgrepOpenCodeChecker{}).Check(ctx)
+		pids, err := (PgrepOpenCodeChecker{Executable: pgrepPath}).Check(ctx)
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("err = %v, want context.Canceled", err)
 		}
@@ -371,4 +370,98 @@ fi
 			t.Errorf("pids = %#v, want nil", pids)
 		}
 	})
+}
+
+func TestPgrepOpenCodeCheckerIgnoresUntrustedPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("trusted path lookup differs on Windows")
+	}
+	marker := filepath.Join(t.TempDir(), "ran")
+	fakeDir := t.TempDir()
+	fakePath := filepath.Join(fakeDir, "pgrep")
+	script := "#!/bin/sh\ntouch " + marker + "\nexit 1\n"
+	if err := os.WriteFile(fakePath, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake pgrep: %v", err)
+	}
+	t.Setenv("PATH", fakeDir)
+
+	pids, err := (PgrepOpenCodeChecker{trustedDirs: []string{t.TempDir()}}).Check(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "pgrep is not available") {
+		t.Errorf("err = %v, want pgrep unavailable error", err)
+	}
+	if pids != nil {
+		t.Errorf("pids = %#v, want nil", pids)
+	}
+	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+		t.Fatalf("untrusted pgrep on PATH was executed (marker stat err=%v)", statErr)
+	}
+}
+
+func TestVacuumAbortsWhenTrustedPgrepUnavailable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("trusted path lookup differs on Windows")
+	}
+	flagCases := []struct {
+		name string
+		args []string
+	}{
+		{"default", nil},
+		{"force does not bypass", []string{"--force"}},
+		{"skip-fuser does not bypass", []string{"--skip-fuser"}},
+	}
+
+	for _, tc := range flagCases {
+		t.Run(tc.name, func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "ran")
+			fakeDir := t.TempDir()
+			fakePath := filepath.Join(fakeDir, "pgrep")
+			script := "#!/bin/sh\ntouch " + marker + "\nexit 1\n"
+			if err := os.WriteFile(fakePath, []byte(script), 0o755); err != nil {
+				t.Fatalf("write fake pgrep: %v", err)
+			}
+			t.Setenv("PATH", fakeDir)
+
+			dir := t.TempDir()
+			path := filepath.Join(dir, "test.db")
+			db := openTestDB(t, path)
+			makeLegacyFixture(t, db)
+			_ = db.Close()
+			beforeBytes, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read db before: %v", err)
+			}
+
+			fuserChecker := &stubChecker{pids: []string{}}
+			r, _, errOut := newTestRunner("", fuserChecker)
+			r.OpenCodeChecker = PgrepOpenCodeChecker{trustedDirs: []string{t.TempDir()}}
+
+			args := append([]string{"vacuum", "--path", path}, tc.args...)
+			code := r.Run(context.Background(), args)
+			if code != 1 {
+				t.Fatalf("exit code = %d, want 1 (stderr %q)", code, errOut.String())
+			}
+			stderr := errOut.String()
+			for _, want := range []string{"Could not verify whether OpenCode is running", "pgrep is not available", "Aborting", "cannot be skipped"} {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr missing %q:\n%s", want, stderr)
+				}
+			}
+			if len(fuserChecker.calls) != 0 {
+				t.Errorf("fuser checker called %v, want no calls after failed process check", fuserChecker.calls)
+			}
+			afterBytes, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read db after: %v", err)
+			}
+			if !bytes.Equal(beforeBytes, afterBytes) {
+				t.Errorf("database bytes changed after failed process check")
+			}
+			if names := readDirNames(t, dir); len(names) != 1 || names[0] != "test.db" {
+				t.Errorf("directory contents = %v, want only test.db", names)
+			}
+			if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+				t.Fatalf("untrusted pgrep on PATH was executed (marker stat err=%v)", statErr)
+			}
+		})
+	}
 }

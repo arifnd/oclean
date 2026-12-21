@@ -39,6 +39,13 @@ Runtime requirements for `vacuum`: `pgrep` (to detect a running OpenCode
 process) and `fuser` (to detect open database handles). `analyze` only needs the
 `oclean` binary itself.
 
+For safety, `vacuum` does not trust `PATH`: it resolves `pgrep` and `fuser`
+only from absolute trusted system directories (`/usr/bin`, `/bin`, `/usr/sbin`,
+`/sbin`, checked in that order). A fake tool in a user-writable or unexpected
+directory on `PATH` is ignored. If a trusted tool is missing or unusable,
+`vacuum` fails closed instead of guessing: missing `pgrep` always aborts, and
+missing `fuser` aborts unless you explicitly pass `--skip-fuser`.
+
 Close OpenCode first. Then:
 
 ```bash
@@ -161,10 +168,10 @@ oclean vacuum --help
 ## Safety
 
 - **Close OpenCode before running `vacuum`.** Do not run it while OpenCode is using the same database.
-- `vacuum` first checks for running `opencode` processes and cancels with a warning if any are found. If the process check cannot be performed, `vacuum` fails closed instead of guessing. `--force` and `--skip-fuser` do not bypass this guard.
-- `vacuum` also checks for open handles with `fuser` and refuses to continue if the DB is busy.
+- `vacuum` resolves `pgrep` and `fuser` only from trusted system directories (`/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`) and ignores `PATH`, so a fake executable in a user-writable directory cannot spoof a safety check. This is a fixed trust list with no environment or flag override.
+- `vacuum` first checks for running `opencode` processes and cancels with a warning if any are found. If the process check cannot be performed (including missing or untrusted `pgrep`), `vacuum` fails closed instead of guessing. `--force` and `--skip-fuser` do not bypass this guard.
+- `vacuum` also checks for open handles with `fuser` and refuses to continue if the DB is busy. If `fuser` is unavailable from the trusted system directories, `vacuum` fails closed unless you pass `--skip-fuser`.
 - `vacuum` takes a single-instance lock (`<db>.oclean.lock`) so two vacuums cannot run at the same time against the same database; the lock is released and the lock file removed when the run ends.
-- If `fuser` is missing, `vacuum` refuses unless you explicitly pass `--skip-fuser`.
 - Integrity is checked before and after the rebuild.
 - A verified backup is saved next to the DB as `<db>.backup.<timestamp>` unless `--no-backup` is used.
 - `oclean` does not delete sessions or decide what history matters. It only analyzes storage and rebuilds the file when asked.
@@ -182,13 +189,13 @@ OpenCode still has the database open. Quit OpenCode completely and run the comma
 `vacuum` aborts before making any changes when an `opencode` process is detected. Close OpenCode completely, then run it again. `--force` and `--skip-fuser` do not bypass this guard.
 
 **`Could not verify whether OpenCode is running`**
-The process check failed (for example, `pgrep` is unavailable or timed out). `vacuum` refuses to continue without verifying that OpenCode is closed. Fix the environment or make sure `pgrep` is available, then retry.
+The process check failed (for example, `pgrep` is unavailable from the trusted system directories, untrusted, or timed out). `vacuum` refuses to continue without verifying that OpenCode is closed. Install `pgrep` in a trusted system directory (`/usr/bin`, `/bin`, `/usr/sbin`, or `/sbin`) and make sure `PATH` does not need to supply it, then retry. `--skip-fuser` does not bypass this guard.
 
 **`Another oclean vacuum is already running`**
 Another `oclean vacuum` process is working on the same database. Wait for it to finish, then run the command again. The lock is released automatically when that process exits.
 
 **`fuser is not installed`**
-Install `fuser` (often in the `psmisc` package on Linux), or run `oclean vacuum --skip-fuser` only if you are certain OpenCode is closed.
+Install `fuser` in a trusted system directory (often via the `psmisc` package on Linux), or run `oclean vacuum --skip-fuser` only if you are certain OpenCode is closed. `fuser` is never resolved from `PATH`, so a copy in a user-writable directory will not be used.
 
 **Where is the backup?**
 The path is printed during the backup step and again in the results. It looks like:
