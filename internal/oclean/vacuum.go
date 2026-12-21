@@ -313,6 +313,12 @@ func (r *Runner) runVacuum(ctx context.Context, opts vacuumOptions) (exitCode in
 		r.info(r.c("yellow", "Skipping backup (--no-backup)"))
 	}
 
+	// 5b. Recheck OpenCode processes and open DB handles immediately before the
+	// destructive VACUUM step; never rely only on the initial preflight.
+	if !r.recheckBeforeVacuum(ctx, dbPath, opts, backupPath) {
+		return 1
+	}
+
 	// 6. Execute VACUUM sequence on one dedicated connection.
 	r.info("Enabling auto_vacuum = INCREMENTAL …")
 	err = withRWConn(ctx, dbPath, func(conn *sql.Conn) error {
@@ -370,6 +376,88 @@ func (r *Runner) runVacuum(ctx context.Context, opts vacuumOptions) (exitCode in
 	afterSize := fi.Size()
 	r.renderVacuumResults(before.FileSize, afterSize, backupPath, time.Since(start))
 	return 0
+}
+
+// recheckBeforeVacuum repeats the OpenCode process and open-handle checks
+// immediately before VACUUM so a process that started during backup/checkpoint
+// still cancels the operation. It fails closed on any checker error/unavailable
+// result and reports any backup already created before the abort.
+func (r *Runner) recheckBeforeVacuum(ctx context.Context, dbPath string, opts vacuumOptions, backupPath string) bool {
+	unchangedNote := "\n  VACUUM was not started and the database was not modified."
+	if backupPath != "" {
+		unchangedNote += fmt.Sprintf("\n  Backup already created: %s", backupPath)
+	}
+	r.info("Running final safety recheck before VACUUM …")
+
+	if r.OpenCodeChecker == nil {
+		r.fail("Safety recheck failed before VACUUM: process check unavailable." +
+			unchangedNote +
+			"\n  This check cannot be skipped with --force or --skip-fuser.")
+		return false
+	}
+	openCodePIDs, err := r.OpenCodeChecker.Check(ctx)
+	if err != nil {
+		r.fail(fmt.Sprintf(
+			"Safety recheck failed before VACUUM: could not verify whether OpenCode is running: %v%s\n"+
+				"  This check cannot be skipped with --force or --skip-fuser.",
+			err, unchangedNote,
+		))
+		return false
+	}
+	if openCodePIDs == nil {
+		r.fail("Safety recheck failed before VACUUM: could not verify whether OpenCode is running (process check unavailable)." +
+			unchangedNote +
+			"\n  This check cannot be skipped with --force or --skip-fuser.")
+		return false
+	}
+	if len(openCodePIDs) > 0 {
+		r.fail(fmt.Sprintf(
+			"Warning: OpenCode is running (PID(s): %s) was detected during final safety recheck before VACUUM.%s\n"+
+				"  Close OpenCode completely, then re-run 'oclean vacuum'. "+
+				"This check cannot be skipped with --force or --skip-fuser.",
+			strings.Join(openCodePIDs, ", "), unchangedNote,
+		))
+		return false
+	}
+
+	if r.ProcessChecker == nil {
+		r.fail("Safety recheck failed before VACUUM: open-handle check unavailable." + unchangedNote)
+		return false
+	}
+	pids, err := r.ProcessChecker.Check(ctx, dbPath)
+	if err != nil {
+		r.fail(fmt.Sprintf(
+			"Safety recheck failed before VACUUM: could not verify whether the database is in use: %v%s\n"+
+				"  Re-run with --skip-fuser only if you are certain OpenCode is not running.",
+			err, unchangedNote,
+		))
+		return false
+	}
+	switch {
+	case pids == nil:
+		if opts.skipFuser {
+			r.info(r.c("yellow",
+				"Could not verify DB is unused during final recheck (fuser not available). "+
+					"Proceeding because --skip-fuser was given.",
+			))
+		} else {
+			r.fail("Safety recheck failed before VACUUM: could not verify whether the database is in use.\n" +
+				"  fuser is not installed. Install it, or re-run with:\n" +
+				"    oclean vacuum --skip-fuser\n" +
+				"  (only if you are certain OpenCode is not running)" + unchangedNote)
+			return false
+		}
+	case len(pids) > 0:
+		r.fail(fmt.Sprintf(
+			"Database is in use by PID(s): %s was detected during final safety recheck before VACUUM.%s\n"+
+				"  Quit OpenCode completely, then re-run.",
+			strings.Join(pids, ", "), unchangedNote,
+		))
+		return false
+	}
+
+	r.ok("Final safety recheck passed")
+	return true
 }
 
 func (r *Runner) renderVacuumResults(beforeSize, afterSize int64, backupPath string, elapsed time.Duration) {

@@ -120,11 +120,14 @@ func TestVacuumProceedsWhenOpenCodeNotRunning(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr %q)\noutput:\n%s", code, errOut.String(), out.String())
 	}
-	if guardCalls != 1 {
-		t.Errorf("OpenCode guard calls = %d, want 1", guardCalls)
+	if guardCalls != 2 {
+		t.Errorf("OpenCode guard calls = %d, want 2 (initial + pre-VACUUM recheck)", guardCalls)
 	}
-	if len(fuserChecker.calls) != 1 {
-		t.Errorf("fuser checker calls = %v, want one call", fuserChecker.calls)
+	if len(fuserChecker.calls) != 2 {
+		t.Errorf("fuser checker calls = %v, want 2 (initial + pre-VACUUM recheck)", fuserChecker.calls)
+	}
+	if !strings.Contains(out.String(), "Final safety recheck passed") {
+		t.Errorf("normal flow missing recheck output:\n%s", out.String())
 	}
 	if !strings.Contains(out.String(), "auto_vacuum set to INCREMENTAL") {
 		t.Errorf("normal vacuum flow did not complete:\n%s", out.String())
