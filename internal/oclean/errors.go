@@ -21,6 +21,9 @@ var (
 	ErrCheckpointFailed = errors.New("WAL checkpoint failed")
 	ErrVacuumFailed     = errors.New("vacuum failed")
 	ErrLockFailed       = errors.New("vacuum lock failed")
+	ErrSwapFailed       = errors.New("swap failed")
+	ErrSwapRecovery     = errors.New("swap recovery required")
+	ErrStagingFailed    = errors.New("staging failed")
 )
 
 // RunError is a typed command failure with stable user-facing text and

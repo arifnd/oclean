@@ -133,6 +133,7 @@ func TestHelp(t *testing.T) {
 			"oclean", "analyze", "vacuum", "read-only", "backup",
 			"--path", "--no-backup", "--force", "--skip-fuser",
 			"Examples:", "Default database:", "opencode.db", "Close OpenCode",
+			"opencode service stop",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("root help missing %q:\n%s", want, out)
@@ -164,8 +165,10 @@ func TestHelp(t *testing.T) {
 			t.Fatalf("exit code = %d, want 0 (stderr %q)", code, errOut)
 		}
 		for _, want := range []string{
-			"oclean vacuum", "--path", "--no-backup", "--force", "-f",
-			"--skip-fuser", "Examples:", "backup",
+			"oclean vacuum", "preview", "Default: 50", "staged", "VACUUM INTO",
+			"--path", "--no-backup", "--force", "-f", "--min-shrink-percent",
+			"--skip-fuser", "Examples:", "backup", "OpenCode fully closed",
+			"oclean-recovery", "opencode service stop",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("vacuum help missing %q:\n%s", want, out)

@@ -116,7 +116,7 @@ func TestVacuumProceedsWhenOpenCodeNotRunning(t *testing.T) {
 		return []string{}, nil
 	})
 
-	code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force", "--no-backup"})
+	code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force", "--no-backup", "--min-shrink-percent=0"})
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr %q)\noutput:\n%s", code, errOut.String(), out.String())
 	}
@@ -244,7 +244,7 @@ func TestHelpMentionsRunningOpenCodeGuard(t *testing.T) {
 		t.Fatalf("vacuum help exit code = %d", code)
 	}
 	help := out.String()
-	for _, want := range []string{"OpenCode process is running", "--force", "--skip-fuser", "cannot be skipped"} {
+	for _, want := range []string{"OpenCode process is running", "--force", "--skip-fuser", "cannot be skipped", "--min-shrink-percent", "VACUUM INTO"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("vacuum help missing %q:\n%s", want, help)
 		}

@@ -137,12 +137,13 @@ func TestVacuumRefusesBusyDatabase(t *testing.T) {
 
 	checker := &stubChecker{pids: []string{"123"}}
 	r, _, errOut := newTestRunner("", checker)
-	code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force"})
+	code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force", "--min-shrink-percent=0"})
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1 (stderr %q)", code, errOut.String())
 	}
-	if !strings.Contains(errOut.String(), "Database is in use by PID(s): 123") {
-		t.Errorf("stderr = %q, want busy message", errOut.String())
+	if !strings.Contains(errOut.String(), "Database is in use by PID(s): 123") ||
+		!strings.Contains(errOut.String(), "opencode service stop") {
+		t.Errorf("stderr = %q, want busy message and service stop hint", errOut.String())
 	}
 	if len(checker.calls) != 1 || checker.calls[0] != path {
 		t.Errorf("checker calls = %v, want [%s]", checker.calls, path)
@@ -163,7 +164,7 @@ func TestVacuumPreservesHistoriesAndBackup(t *testing.T) {
 
 	checker := &stubChecker{pids: []string{}}
 	r, out, errOut := newTestRunner("", checker)
-	code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force"})
+	code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force", "--min-shrink-percent=0"})
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr %q)\noutput:\n%s", code, errOut.String(), out.String())
 	}
@@ -215,7 +216,7 @@ func TestVacuumNoBackupSkipsBackup(t *testing.T) {
 
 	checker := &stubChecker{pids: []string{}}
 	r, out, errOut := newTestRunner("", checker)
-	code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force", "--no-backup"})
+	code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force", "--no-backup", "--min-shrink-percent=0"})
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr %q)", code, errOut.String())
 	}
@@ -244,7 +245,7 @@ func TestVacuumCancellation(t *testing.T) {
 
 	checker := &stubChecker{pids: []string{}}
 	r, out, _ := newTestRunner("n\n", checker)
-	code := r.Run(context.Background(), []string{"vacuum", "--path", path})
+	code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--min-shrink-percent=0"})
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 for cancelled confirmation", code)
 	}
@@ -273,7 +274,7 @@ func TestVacuumSkipFuserBehavior(t *testing.T) {
 
 		checker := &stubChecker{pids: nil}
 		r, _, errOut := newTestRunner("", checker)
-		code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force"})
+		code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force", "--min-shrink-percent=0"})
 		if code != 1 {
 			t.Fatalf("exit code = %d, want 1", code)
 		}
@@ -285,27 +286,26 @@ func TestVacuumSkipFuserBehavior(t *testing.T) {
 		}
 	})
 
-	t.Run("proceeds with skip-fuser and cleans stale temp file", func(t *testing.T) {
+	t.Run("proceeds with skip-fuser", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "test.db")
 		db := openTestDB(t, path)
 		makeCurrentFixture(t, db)
 		_ = db.Close()
-		if err := os.WriteFile(path+"-vacuum", []byte("stale"), 0o600); err != nil {
-			t.Fatalf("write stale temp file: %v", err)
-		}
 
 		checker := &stubChecker{pids: nil}
 		r, out, errOut := newTestRunner("", checker)
-		code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force", "--skip-fuser"})
+		code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force", "--skip-fuser", "--min-shrink-percent=0", "--no-backup"})
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0 (stderr %q)", code, errOut.String())
 		}
 		if !strings.Contains(out.String(), "Proceeding because --skip-fuser was given") {
 			t.Errorf("output missing skip-fuser notice:\n%s", out.String())
 		}
-		if _, err := os.Stat(path + "-vacuum"); !os.IsNotExist(err) {
-			t.Errorf("stale temp file was not cleaned up")
+		for _, name := range readDirNames(t, dir) {
+			if strings.Contains(name, "oclean-stage") || strings.HasSuffix(name, "-vacuum") {
+				t.Errorf("unexpected leftover artifact %q in %v", name, readDirNames(t, dir))
+			}
 		}
 	})
 }

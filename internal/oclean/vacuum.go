@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -175,7 +174,13 @@ func (c PgrepOpenCodeChecker) Check(ctx context.Context) ([]string, error) {
 func (r *Runner) runVacuum(ctx context.Context, opts vacuumOptions) (runErr error) {
 	start := time.Now()
 	dbPath := r.effectivePath(opts.path)
-	if _, err := os.Stat(dbPath); err != nil {
+
+	if err := checkSwapRecovery(dbPath); err != nil {
+		return err
+	}
+
+	info, err := os.Lstat(dbPath)
+	if err != nil {
 		if os.IsNotExist(err) {
 			return &RunError{
 				Kind:    ErrDatabaseNotFound,
@@ -191,6 +196,15 @@ func (r *Runner) runVacuum(ctx context.Context, opts vacuumOptions) (runErr erro
 			Message: fmt.Sprintf("Cannot access database %s: %v", dbPath, err),
 		}
 	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return &RunError{
+			Kind:    ErrDatabaseAccess,
+			Path:    dbPath,
+			Message: fmt.Sprintf("Refusing to operate on symlinked database path: %s", dbPath),
+		}
+	}
+	sourceMode := info.Mode()
+	sourceSize := info.Size()
 
 	// 0. Refuse to run while any OpenCode process is running. This guard cannot
 	// be bypassed with --force or --skip-fuser and fails closed if detection
@@ -284,7 +298,10 @@ func (r *Runner) runVacuum(ctx context.Context, opts vacuumOptions) (runErr erro
 			Path: dbPath,
 			PIDs: pids,
 			Message: fmt.Sprintf(
-				"Database is in use by PID(s): %s.\n  Quit OpenCode completely, then re-run.",
+				"Database is in use by PID(s): %s.\n"+
+					"  Quit OpenCode completely, then re-run.\n"+
+					"  If the desktop app is already closed, stop OpenCode's background service:\n"+
+					"    opencode service stop",
 				strings.Join(pids, ", "),
 			),
 		}
@@ -345,7 +362,7 @@ func (r *Runner) runVacuum(ctx context.Context, opts vacuumOptions) (runErr erro
 		}
 	}()
 
-	// 2. Collect before stats.
+	// 2. Collect before stats (read-only).
 	before, err := CollectStats(ctx, dbPath, r.Err)
 	if err != nil {
 		return &RunError{
@@ -356,18 +373,21 @@ func (r *Runner) runVacuum(ctx context.Context, opts vacuumOptions) (runErr erro
 		}
 	}
 
-	fmt.Fprintln(r.Out)
-	fmt.Fprintf(r.Out, "  Current size:   %s\n", fmtBytes(before.FileSize))
-	fmt.Fprintf(r.Out, "  Live data:      %s\n", fmtBytes(before.LiveBytes))
-	fmt.Fprintf(r.Out, "  Freelist:       %s (%.0f%%)\n", fmtBytes(before.FreelistBytes), before.FreelistPct)
-	if before.FreelistPct < 5 {
-		fmt.Fprintln(r.Out)
-		r.info("Freelist is already small. VACUUM won't reclaim much, but will enable auto_vacuum.")
+	// 2b. Shrink preview and 50% default gate before confirmation or writes.
+	estimate := EstimateVacuum(before, opts.minShrinkPercent)
+	fmt.Fprint(r.Out, formatVacuumPreview(estimate))
+	if !estimate.MeetsThreshold {
+		fmt.Fprintf(r.Out, "Estimated reclaim (%s) is below the %s threshold.\n",
+			formatPercentWhole(estimate.ReclaimPercent), formatThresholdPercent(estimate.ThresholdPercent))
+		fmt.Fprintln(r.Out, "Skipping vacuum; database left untouched.")
+		fmt.Fprintln(r.Out, "Use --min-shrink-percent=<value> to override.")
+		return nil
 	}
 
 	// 3. Confirm.
 	if !opts.force {
-		fmt.Fprintln(r.Out)
+		fmt.Fprintf(r.Out, "Reclaim ~%s (%s) by rebuilding into a ~%s database.\n",
+			fmtBytes(estimate.ReclaimBytes), formatPercentWhole(estimate.ReclaimPercent), fmtBytes(estimate.EstimatedNewSize))
 		fmt.Fprintf(r.Out, "  %s [y/N] ", r.c("yellow", "Proceed with VACUUM?"))
 		line, readErr := readLine(r.In)
 		fmt.Fprintln(r.Out)
@@ -382,7 +402,7 @@ func (r *Runner) runVacuum(ctx context.Context, opts vacuumOptions) (runErr erro
 		}
 	}
 
-	// 4. Checkpoint WAL + integrity check before making a backup.
+	// 4. Checkpoint WAL + integrity check before staging.
 	fmt.Fprintln(r.Out)
 	r.info("Checkpointing WAL …")
 	if err := checkpointWAL(ctx, dbPath); err != nil {
@@ -414,156 +434,149 @@ func (r *Runner) runVacuum(ctx context.Context, opts vacuumOptions) (runErr erro
 	}
 	r.ok("Integrity check passed")
 
-	// 5. Create and verify backup.
-	var backupPath string
-	if !opts.noBackup {
-		ts := r.Now().Format("2006-01-02T150405")
-		backupPath = fmt.Sprintf("%s.backup.%s", dbPath, ts)
-		r.info("Creating backup …")
-		r.info("  " + backupPath)
-		if err := copyFile(dbPath, backupPath); err != nil {
-			return &RunError{
-				Kind:    ErrBackupFailed,
-				Path:    backupPath,
-				Err:     diskFullError(backupPath, err),
-				Message: fmt.Sprintf("Failed to create backup: %v", err),
-			}
-		}
-		fi, err := os.Stat(backupPath)
-		if err != nil {
-			return &RunError{
-				Kind:    ErrBackupFailed,
-				Path:    backupPath,
-				Err:     err,
-				Message: fmt.Sprintf("Failed to read backup size: %v", err),
-			}
-		}
-		r.ok(fmt.Sprintf("Backup created (%s)", fmtBytes(fi.Size())))
-
-		r.info("Verifying backup integrity …")
-		backupResult, err := integrityCheck(ctx, backupPath)
-		if err != nil {
-			return &RunError{
-				Kind:    ErrBackupFailed,
-				Path:    backupPath,
-				Err:     err,
-				Message: fmt.Sprintf("Failed to verify backup: %v", err),
-			}
-		}
-		if backupResult != "ok" {
-			return &RunError{
-				Kind:    ErrBackupFailed,
-				Path:    backupPath,
-				Message: fmt.Sprintf("Backup integrity check failed: %s\n  Backup at %s may be corrupt.", backupResult, backupPath),
-			}
-		}
-		r.ok("Backup integrity verified")
-	} else {
-		r.info(r.c("yellow", "Skipping backup (--no-backup)"))
-	}
-
-	// 5b. Recheck OpenCode processes and open DB handles immediately before the
-	// destructive VACUUM step; never rely only on the initial preflight.
-	if err := r.recheckBeforeVacuum(ctx, dbPath, opts, backupPath); err != nil {
+	// 4b. Repeat safety checks before creating any staging artifacts.
+	if err := r.recheckBeforeVacuum(ctx, dbPath, opts, ""); err != nil {
 		return err
 	}
 
-	// 6. Execute VACUUM sequence on one dedicated connection.
-	r.info("Enabling auto_vacuum = INCREMENTAL …")
-	err = withRWConn(ctx, dbPath, func(conn *sql.Conn) error {
-		if err := execRowsPragma(ctx, conn, "PRAGMA auto_vacuum = INCREMENTAL"); err != nil {
-			return &RunError{
-				Kind:    ErrVacuumFailed,
-				Path:    dbPath,
-				Err:     err,
-				Message: fmt.Sprintf("Failed to set auto_vacuum: %v", err),
-			}
-		}
-
-		r.info("Running VACUUM (may take 30–90 seconds) …")
-		if err := vacuumWithProgress(ctx, conn, dbPath, r.Out); err != nil {
-			return &RunError{
-				Kind:    ErrVacuumFailed,
-				Path:    dbPath,
-				Err:     err,
-				Message: fmt.Sprintf("VACUUM failed: %v", err),
-			}
-		}
-		r.ok("VACUUM complete")
-
-		var mode int64
-		if err := conn.QueryRowContext(ctx, "PRAGMA auto_vacuum").Scan(&mode); err != nil {
-			return &RunError{
-				Kind:    ErrVacuumFailed,
-				Path:    dbPath,
-				Err:     err,
-				Message: fmt.Sprintf("Failed to read auto_vacuum: %v", err),
-			}
-		}
-		if mode != 2 {
-			return &RunError{
-				Kind:    ErrVacuumFailed,
-				Path:    dbPath,
-				Message: fmt.Sprintf("Could not enable incremental vacuum (mode: %s)", autoVacuumLabel(int(mode))),
-			}
-		}
-		r.ok(fmt.Sprintf("auto_vacuum set to %s", autoVacuumLabel(int(mode))))
-
-		r.info("Re-enabling WAL journal mode …")
-		if err := execRowsPragma(ctx, conn, "PRAGMA journal_mode = WAL"); err != nil {
-			return &RunError{
-				Kind:    ErrVacuumFailed,
-				Path:    dbPath,
-				Err:     err,
-				Message: fmt.Sprintf("Failed to re-enable WAL journal mode: %v", err),
-			}
-		}
-		var journal string
-		if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journal); err != nil {
-			return &RunError{
-				Kind:    ErrVacuumFailed,
-				Path:    dbPath,
-				Err:     err,
-				Message: fmt.Sprintf("Failed to read journal_mode: %v", err),
-			}
-		}
-		r.ok(fmt.Sprintf("journal_mode = %s", journal))
-
-		r.info("Running final integrity check …")
-		var finalResult string
-		if err := conn.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&finalResult); err != nil {
-			return &RunError{
-				Kind:    ErrIntegrityFailed,
-				Path:    dbPath,
-				Err:     err,
-				Message: fmt.Sprintf("Post-VACUUM integrity check failed: %v%s", err, restoreHint(backupPath, dbPath)),
-			}
-		}
-		if finalResult != "ok" {
-			return &RunError{
-				Kind:    ErrIntegrityFailed,
-				Path:    dbPath,
-				Message: fmt.Sprintf("Post-VACUUM integrity check failed: %s%s", finalResult, restoreHint(backupPath, dbPath)),
-			}
-		}
-		r.ok("Integrity check passed")
-		return nil
-	})
-	if err != nil {
-		var runErr *RunError
-		if errors.As(err, &runErr) {
-			return runErr
-		}
+	// 4c. Free-space preflight for compacted staged DB + margin.
+	swapHelper := r.Swap
+	if swapHelper == nil {
+		swapHelper = PlatformSwapHelper{}
+	}
+	freeSpace := r.FreeSpace
+	if freeSpace == nil {
+		freeSpace = OSFreeSpaceChecker{}
+	}
+	spaceDir, absErr := filepath.Abs(filepath.Dir(dbPath))
+	if absErr != nil {
+		spaceDir = filepath.Dir(dbPath)
+	}
+	requiredBytes := requiredFreeSpace(estimate.EstimatedNewSize)
+	availableBytes, spaceErr := freeSpace.AvailableBytes(ctx, spaceDir)
+	if spaceErr != nil {
 		return &RunError{
-			Kind:    ErrVacuumFailed,
-			Path:    dbPath,
-			Err:     err,
-			Message: err.Error(),
+			Kind:    ErrDiskSpace,
+			Path:    spaceDir,
+			Err:     spaceErr,
+			Message: fmt.Sprintf("Could not verify free disk space for staging in %s: %v\n  Aborting without touching the database.", spaceDir, spaceErr),
+		}
+	}
+	if availableBytes < requiredBytes {
+		return &RunError{
+			Kind: ErrDiskSpace,
+			Path: spaceDir,
+			Message: fmt.Sprintf(
+				"Insufficient free disk space for staged vacuum.\n  Required:  %s (estimated new DB ~%s + safety margin)\n  Available: %s\n  Aborting without touching the database.",
+				fmtBytesUint(requiredBytes), fmtBytes(estimate.EstimatedNewSize), fmtBytesUint(availableBytes),
+			),
 		}
 	}
 
+	// 5. Stage and verify a compacted database alongside the untouched main.
+	r.info("Creating private staging directory …")
+	stage, err := createStagingArea(dbPath)
+	if err != nil {
+		return &RunError{
+			Kind:    ErrStagingFailed,
+			Path:    dbPath,
+			Err:     err,
+			Message: fmt.Sprintf("Failed to create staging area: %v", err),
+		}
+	}
+	failStage := func(stageErr error) error {
+		_ = stage.Cleanup()
+		return stageErr
+	}
+
+	r.info("Building compacted staged database with VACUUM INTO …")
+	if err := vacuumIntoWithProgress(ctx, dbPath, stage.DBPath, r.Out); err != nil {
+		return failStage(&RunError{
+			Kind:    ErrVacuumFailed,
+			Path:    dbPath,
+			Err:     err,
+			Message: fmt.Sprintf("VACUUM INTO failed: %v", err),
+		})
+	}
+	r.ok("Staged database created")
+
+	if err := prepareStagedDatabase(ctx, stage.DBPath, sourceMode); err != nil {
+		return failStage(&RunError{
+			Kind:    ErrStagingFailed,
+			Path:    stage.DBPath,
+			Err:     err,
+			Message: fmt.Sprintf("Staged database verification failed: %v", err),
+		})
+	}
+	if err := verifyLogicalParity(ctx, dbPath, stage.DBPath); err != nil {
+		return failStage(&RunError{
+			Kind:    ErrIntegrityFailed,
+			Path:    stage.DBPath,
+			Err:     err,
+			Message: fmt.Sprintf("Staged database parity check failed: %v", err),
+		})
+	}
+	stagedInfo, err := os.Lstat(stage.DBPath)
+	if err != nil {
+		return failStage(&RunError{
+			Kind:    ErrStagingFailed,
+			Path:    stage.DBPath,
+			Err:     err,
+			Message: fmt.Sprintf("Failed to stat staged database: %v", err),
+		})
+	}
+	if err := verifyStagedSize(sourceSize, before.PageSize, stagedInfo.Size()); err != nil {
+		return failStage(&RunError{
+			Kind:    ErrStagingFailed,
+			Path:    stage.DBPath,
+			Err:     err,
+			Message: fmt.Sprintf("Staged database size check failed: %v", err),
+		})
+	}
+	if err := syncRegularFile(stage.DBPath); err != nil {
+		return failStage(&RunError{
+			Kind:    ErrStagingFailed,
+			Path:    stage.DBPath,
+			Err:     err,
+			Message: fmt.Sprintf("Failed to sync staged database: %v", err),
+		})
+	}
+	if err := swapHelper.SyncDir(stage.Dir); err != nil {
+		return failStage(&RunError{
+			Kind:    ErrStagingFailed,
+			Path:    stage.Dir,
+			Err:     err,
+			Message: fmt.Sprintf("Failed to sync staging directory: %v", err),
+		})
+	}
+	r.ok("Staged database verified")
+
+	if opts.noBackup {
+		r.info(r.c("yellow", "Skipping backup (--no-backup): previous database will be removed after verification."))
+	} else {
+		r.info("Preparing safe rename swap and backup path …")
+	}
+
+	// 6. Atomic exchange or marker-protected two-step rename swap.
+	r.info("Swapping staged database into place …")
+	backupPath, swapErr := performStagedSwap(ctx, stagedSwapParams{
+		DBPath:     dbPath,
+		SourceMode: sourceMode,
+		Timestamp:  r.Now().Format("2006-01-02T150405"),
+		NoBackup:   opts.noBackup,
+		Staging:    stage,
+		Swap:       swapHelper,
+	})
+	if swapErr != nil {
+		return swapErr
+	}
+	r.ok("VACUUM complete")
+	r.ok(fmt.Sprintf("auto_vacuum set to %s", autoVacuumLabel(2)))
+	r.ok("journal_mode = wal")
+	r.ok("Integrity check passed")
+
 	// 7. Report results.
-	fi, err := os.Stat(dbPath)
+	afterInfo, err := os.Lstat(dbPath)
 	if err != nil {
 		return &RunError{
 			Kind:    ErrDatabaseRead,
@@ -572,8 +585,7 @@ func (r *Runner) runVacuum(ctx context.Context, opts vacuumOptions) (runErr erro
 			Message: fmt.Sprintf("Failed to read database size: %v", err),
 		}
 	}
-	afterSize := fi.Size()
-	r.renderVacuumResults(before.FileSize, afterSize, backupPath, time.Since(start))
+	r.renderVacuumResults(before.FileSize, afterInfo.Size(), backupPath, time.Since(start))
 	return nil
 }
 
@@ -684,7 +696,9 @@ func (r *Runner) recheckBeforeVacuum(ctx context.Context, dbPath string, opts va
 			PIDs: pids,
 			Message: fmt.Sprintf(
 				"Database is in use by PID(s): %s was detected during final safety recheck before VACUUM.%s\n"+
-					"  Quit OpenCode completely, then re-run.",
+					"  Quit OpenCode completely, then re-run.\n"+
+					"  If the desktop app is already closed, stop OpenCode's background service:\n"+
+					"    opencode service stop",
 				strings.Join(pids, ", "), unchangedNote,
 			),
 		}
@@ -726,9 +740,9 @@ func (r *Runner) renderVacuumResults(beforeSize, afterSize int64, backupPath str
 
 func restoreHint(backupPath, dbPath string) string {
 	if backupPath != "" {
-		return fmt.Sprintf("\n  Restore from backup: cp %s %s", backupPath, dbPath)
+		return fmt.Sprintf("\n  Restore from backup with OpenCode fully closed: cp %s %s", backupPath, dbPath)
 	}
-	return "\n  No backup was created (--no-backup was used)."
+	return "\n  No backup was created (--no-backup was used); the previous database was removed after verification."
 }
 
 func readLine(r io.Reader) (string, error) {
@@ -795,100 +809,4 @@ func integrityCheck(ctx context.Context, dbPath string) (string, error) {
 		return conn.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&result)
 	})
 	return result, err
-}
-
-func vacuumWithProgress(ctx context.Context, conn *sql.Conn, dbPath string, out io.Writer) error {
-	tempPath := dbPath + "-vacuum"
-
-	if err := os.Remove(tempPath); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("remove stale vacuum temp file: %w", err)
-	}
-
-	pollCtx, cancel := context.WithCancel(ctx)
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		ticker := time.NewTicker(300 * time.Millisecond)
-		defer ticker.Stop()
-
-		seen := make(map[int64]struct{})
-		lastLen := 0
-		check := func() {
-			fi, err := os.Stat(tempPath)
-			if err != nil {
-				return
-			}
-			size := fi.Size()
-			if _, ok := seen[size]; ok {
-				return
-			}
-			seen[size] = struct{}{}
-			line := fmt.Sprintf("\r    writing %s ...", fmtBytes(size))
-			if l := len(line) - 1; l > lastLen {
-				lastLen = l
-			}
-			fmt.Fprint(out, line)
-		}
-
-		check()
-		for {
-			select {
-			case <-pollCtx.Done():
-				fmt.Fprintf(out, "\r%s\r", strings.Repeat(" ", lastLen))
-				return
-			case <-ticker.C:
-				check()
-			}
-		}
-	}()
-
-	_, execErr := conn.ExecContext(ctx, "VACUUM")
-	cancel()
-	wg.Wait()
-
-	if err := os.Remove(tempPath); err != nil && !os.IsNotExist(err) {
-		if execErr == nil {
-			execErr = fmt.Errorf("remove vacuum temp file: %w", err)
-		}
-	}
-	return execErr
-}
-
-func copyFile(src, dst string) error {
-	in, err := os.Open(src) // #nosec G304 -- src is the CLI-selected database path.
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-
-	fi, err := in.Stat()
-	if err != nil {
-		return err
-	}
-
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fi.Mode().Perm()) // #nosec G304 -- dst is the sibling backup path derived from the CLI-selected database path.
-	if err != nil {
-		return err
-	}
-
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = out.Close()
-			_ = os.Remove(dst)
-		}
-	}()
-
-	if _, err := io.Copy(out, in); err != nil {
-		return err
-	}
-	if err := out.Close(); err != nil {
-		return err
-	}
-	cleanup = false
-
-	_ = os.Chmod(dst, fi.Mode().Perm())
-	_ = os.Chtimes(dst, fi.ModTime(), fi.ModTime())
-	return nil
 }

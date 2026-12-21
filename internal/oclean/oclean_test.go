@@ -239,7 +239,7 @@ func TestRegressionRefuseBusyDatabase(t *testing.T) {
 
 	checker := &stubChecker{pids: []string{"123"}}
 	r, _, errOut := newTestRunner("", checker)
-	code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force"})
+	code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force", "--min-shrink-percent=0"})
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1 (stderr %q)", code, errOut.String())
 	}
@@ -266,7 +266,7 @@ func TestRegressionVacuumAndBackupPreserveBothHistories(t *testing.T) {
 
 	checker := &stubChecker{pids: []string{}}
 	r, out, errOut := newTestRunner("", checker)
-	code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force"})
+	code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force", "--min-shrink-percent=0"})
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr %q)\noutput:\n%s", code, errOut.String(), out.String())
 	}

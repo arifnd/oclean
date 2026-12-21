@@ -42,6 +42,26 @@ func (r *Runner) info(msg string) {
 	fmt.Fprintf(r.Out, "  %s\n", msg)
 }
 
+// fmtBytesUint formats an unsigned byte count without risking int64 overflow.
+func fmtBytesUint(n uint64) string {
+	switch {
+	case n >= 1<<60:
+		return fmt.Sprintf("%.1f EB", float64(n)/float64(1<<60))
+	case n >= 1<<50:
+		return fmt.Sprintf("%.1f PB", float64(n)/float64(1<<50))
+	case n >= 1<<40:
+		return fmt.Sprintf("%.1f TB", float64(n)/float64(1<<40))
+	case n >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(n)/float64(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.0f MB", float64(n)/float64(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.0f KB", float64(n)/float64(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
 // fmtBytes formats a byte count in a human-readable form.
 func fmtBytes(n int64) string {
 	switch {

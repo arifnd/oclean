@@ -1,8 +1,10 @@
 # oclean
 
-`oclean` is a small Go CLI I built to check and clean up my OpenCode SQLite database.
+A small single-binary Go CLI to inspect and safely shrink my OpenCode SQLite database.
 
-It was inspired by [chncaesar/opencode-db-clean](https://github.com/chncaesar/opencode-db-clean) (the Python `ocdbc` tool).
+Inspired by [chncaesar/opencode-db-clean](https://github.com/chncaesar/opencode-db-clean) (`ocdbc`), rewritten in Go with no Python environment, no pip, and no virtualenv.
+
+OpenCode stores its data in `~/.local/share/opencode/opencode.db`. SQLite can keep freed pages inside the file, making it look huge even when much of it is empty.
 
 ## Story
 
@@ -18,247 +20,140 @@ So I rewrote the idea in Go as `oclean`:
 
 Credit for the original idea, safety flow, and report concept goes to the upstream `opencode-db-clean` project. This repo is my own Go implementation.
 
-## What it does
-
-OpenCode stores its data in a SQLite file at:
-
-```text
-~/.local/share/opencode/opencode.db
-```
-
-SQLite can keep freed pages inside the database file instead of handing that space back to the filesystem. That means the file can look huge even when a lot of it is empty space.
-
-`oclean` has two commands:
-
-- **`oclean analyze`**: shows how much space is really used vs. empty. Read-only and safe.
-- **`oclean vacuum`**: safely rebuilds the database to reclaim empty space, with a backup and integrity checks.
-
-## Quick start
-
-Runtime requirements for `vacuum`: `pgrep` (to detect a running OpenCode
-process) and `fuser` (to detect open database handles). `analyze` only needs the
-`oclean` binary itself.
-
-For safety, `vacuum` does not trust `PATH`: it resolves `pgrep` and `fuser`
-only from absolute trusted system directories (`/usr/bin`, `/bin`, `/usr/sbin`,
-`/sbin`, checked in that order). A fake tool in a user-writable or unexpected
-directory on `PATH` is ignored. If a trusted tool is missing or unusable,
-`vacuum` fails closed instead of guessing: missing `pgrep` always aborts, and
-missing `fuser` aborts unless you explicitly pass `--skip-fuser`.
-
-Close OpenCode first. Then:
-
-```bash
-# 1. Build it
-go build -o oclean ./cmd/oclean
-
-# 2. Look at the database (does not change anything)
-./oclean analyze
-
-# 3. If there is meaningful space to reclaim, clean it
-./oclean vacuum
-```
-
-`vacuum` asks for confirmation, creates a timestamped backup, and only then rebuilds the database.
-
-## Build
-
-Requirements: Go 1.27+ (see `go.mod`). The SQLite driver is pure Go (`modernc.org/sqlite`), so you do not need a C compiler or CGO.
-
-```bash
-go build -o oclean ./cmd/oclean
-```
-
-Or run from source:
-
-```bash
-go run ./cmd/oclean --help
-```
-
 ## Commands
 
 | Command | What it does | Safe? |
 | --- | --- | --- |
-| `oclean analyze` | Prints database size, live data, unused space, table stats, session ages, and largest messages. | Yes: read-only, never writes to the DB. |
-| `oclean vacuum` | Aborts if OpenCode is running or the DB is in use, checkpoints WAL, verifies integrity, creates a verified backup, enables incremental auto-vacuum, runs VACUUM, restores WAL, and runs a final integrity check. | Changes the DB, but only after confirmation and backup by default. |
+| `oclean analyze` | Shows file size, live data, freelist, table stats, session ages, and largest messages. | Yes: read-only. |
+| `oclean vacuum` | Previews estimated reclaim; skips below 50% by default; otherwise stages a compacted DB with `VACUUM INTO`, verifies it, and swaps it in safely. | Changes DB after preview, confirmation, verification, and backup by default. |
 
-Built-in help:
+Built-in help: `oclean --help`, `oclean analyze --help`, `oclean vacuum --help`.
+
+## Build and run
+
+Requires Go 1.27+ (`go.mod`). SQLite is pure Go (`modernc.org/sqlite`); no C compiler/CGO.
 
 ```bash
-oclean --help
-oclean analyze --help
-oclean vacuum --help
+go build -o oclean ./cmd/oclean
+./oclean analyze
+./oclean vacuum
 ```
 
-## What `analyze` shows
+`vacuum` runtime tools: `pgrep` and `fuser`. They are resolved only from trusted system directories (`/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`); `PATH` is ignored. Missing/untrusted tools fail closed (`--skip-fuser` waives only missing `fuser`, never the running-OpenCode guard).
 
-- File path and detected OpenCode history layout (`1.x` or `2.x`, including child sessions)
-- File size, page size, page count, journal mode, auto-vacuum mode, foreign-key status
-- Live data size vs. freelist (unused) space and estimated savings from VACUUM
-- Row counts and payload sizes for message, part, and event tables
-- Session count, oldest/newest dates (UTC), and age distribution
-- The five largest message rows
-
-Payload sizes are measured as encoded bytes. If a newer database still has old tables around, `oclean` sticks to the current history layout. Missing history tables show as `N/A`.
+Close OpenCode before `vacuum`. Closing the desktop window may leave the background service holding the DB; stop it with `opencode service stop` and verify with `pgrep -fl opencode` and `lsof ~/.local/share/opencode/opencode.db`.
 
 ## What `vacuum` does
 
-In order:
+1. **Recovery check**: refuses to proceed if an incomplete-swap marker `<db>.oclean-recovery` exists, printing recovery steps.
+2. **Path and process guards**: rejects a symlinked `--path`; aborts if OpenCode is running, the DB is open, or the single-instance lock (`<db>.oclean.lock`) is held. `--force`/`--skip-fuser` cannot bypass these.
+3. **Preview + 50% gate**: computes page-based reclaim bytes/percentage once and shows current size, live data, freelist, estimated new size, and estimated reclaim. Below `--min-shrink-percent` (default `50`) it skips with exit `0` and leaves the DB/artifacts untouched. `--force` does not bypass this gate.
+4. **Confirm + preflight**: asks `Proceed with VACUUM? [y/N]`, checkpoints WAL, checks integrity, rechecks processes/handles, and requires free space of estimated new size + `max(64 MiB, 5%)`.
+5. **Stage**: creates a private `0700` staging directory and runs `VACUUM INTO ?` into a random SQLite-created file. Main DB stays untouched.
+6. **Verify**: checks `PRAGMA integrity_check = ok`, WAL mode, `auto_vacuum = INCREMENTAL`, size, and full logical parity of all user schema objects, table row counts, `user_version`, and `application_id` (ignoring SQLite-internal `sqlite_*` bookkeeping objects). Mode is capped at `0600`.
+7. **Swap**: fsyncs staged DB/directory, removes stale main `-wal`/`-shm` after checkpoint, writes an fsynced `<db>.oclean-recovery` marker, then uses atomic exchange where available or a marker-protected two-step rename with rollback. The old main DB becomes `<db>.backup.<timestamp>` (`.1`, `.2`, … on collisions) without copying, unless `--no-backup` is used.
+8. **Finalize**: verifies the swapped DB, removes the marker, cleans staging, and reports before/after/reclaimed/elapsed/backup path.
 
-1. **Checks OpenCode is not running**: aborts with a warning if any `opencode` process is detected. The check fails closed if it cannot be performed and cannot be skipped with `--force` or `--skip-fuser`.
-2. **Checks for open handles**: uses `fuser`; refuses to continue if OpenCode still has the file open.
-3. **Acquires a single-instance lock**: creates a sidecar lock file (`<db>.oclean.lock`) so a second `oclean vacuum` cannot overlap; aborts if another run already holds it.
-4. **Checkpoints WAL**: moves write-ahead log data into the main DB.
-5. **Checks integrity**: aborts if the DB looks corrupt.
-6. **Creates a backup**: copies the DB to `<db>.backup.<timestamp>` and verifies the copy.
-7. **Sets `auto_vacuum = INCREMENTAL`**: prepares the DB for incremental cleanup later.
-8. **Runs `VACUUM`**: rebuilds the database and checks the setting took effect.
-9. **Re-enables WAL**: switches journal mode back to `wal`.
-10. **Runs final integrity check**: confirms the rebuilt DB is healthy.
+`--force` skips only confirmation; it never bypasses the threshold or safety guards. `--no-backup` deletes the previous DB after final verification and is irreversible. An interrupted swap is detected next run via `<db>.oclean-recovery`.
 
-You'll see a prompt:
+Example preview (numbers illustrative):
 
 ```text
+Vacuum preview
+  Current size        : 6.0 GB
+  Live data           : 2.0 GB
+  Freelist            : 4.0 GB (67% reclaimable)
+  Estimated new DB    : ~2.0 GB
+  Estimated reclaim   : ~4.0 GB (67%)
+
+Reclaim ~4.0 GB (67%) by rebuilding into a ~2.0 GB database.
 Proceed with VACUUM? [y/N]
 ```
 
-Type `y` or `yes` to continue. Anything else cancels without changing the database.
+Below threshold:
+
+```text
+Estimated reclaim (3%) is below the 50% threshold.
+Skipping vacuum; database left untouched.
+Use --min-shrink-percent=<value> to override.
+```
 
 ## Options
 
 | Flag | Applies to | Meaning |
 | --- | --- | --- |
-| `--path <file>` | `analyze`, `vacuum` | Use a custom DB path instead of the default. |
-| `--force`, `-f` | `vacuum` | Skip the confirmation prompt. Still makes a backup unless `--no-backup` is also set. Does not bypass the running-OpenCode guard. |
-| `--no-backup` | `vacuum` | Skip the backup step. Risky: no backup means no easy restore. |
-| `--skip-fuser` | `vacuum` | Continue even if `fuser` is not installed. Does not bypass the running-OpenCode guard. Only use this when you are sure OpenCode is closed. |
-| `--no-color` | all | Turn off ANSI colors. Colors also turn off automatically when output is not a terminal. |
+| `--path <file>` | `analyze`, `vacuum` | Custom DB path instead of the default. |
+| `--min-shrink-percent <0-100>` | `vacuum` | Minimum estimated reclaim percentage; default `50`; `0` allows any reclaim; rejects invalid values including `NaN`/`Inf`. |
+| `--force`, `-f` | `vacuum` | Skip confirmation prompt only. Does not bypass threshold or safety checks. |
+| `--no-backup` | `vacuum` | Remove the old DB after final verification instead of keeping the renamed backup. **Irreversible.** |
+| `--skip-fuser` | `vacuum` | Continue if trusted `fuser` is missing. Never bypasses running-OpenCode or detected open-handle checks. |
+| `--no-color` | all | Disable ANSI colors (also auto-disabled for non-terminals). |
 | `-h`, `--help` | all | Show help. |
 
-## Examples
+Examples:
 
 ```bash
-# Check the default database
 oclean analyze
-
-# Check a database somewhere else
 oclean analyze --path /tmp/my.db
-
-# Clean with confirmation and backup
 oclean vacuum
-
-# Skip confirmation (backup still created)
 oclean vacuum --force
-
-# Custom database path
-oclean vacuum --path /tmp/my.db
-
-# fuser is not installed, but OpenCode is definitely closed
+oclean vacuum --min-shrink-percent=25
+oclean vacuum --min-shrink-percent=0 --force
 oclean vacuum --skip-fuser --force
-
-# No backup and no confirmation (use with care)
-oclean vacuum --no-backup --force
-
-# Help
-oclean --help
-oclean analyze --help
-oclean vacuum --help
+oclean vacuum --no-backup --force   # irreversible
 ```
 
-## Safety
+## How `oclean` differs from `ocdbc`
 
-- **Close OpenCode before running `vacuum`.** Do not run it while OpenCode is using the same database.
-- `vacuum` resolves `pgrep` and `fuser` only from trusted system directories (`/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`) and ignores `PATH`, so a fake executable in a user-writable directory cannot spoof a safety check. This is a fixed trust list with no environment or flag override.
-- `vacuum` first checks for running `opencode` processes and cancels with a warning if any are found. If the process check cannot be performed (including missing or untrusted `pgrep`), `vacuum` fails closed instead of guessing. `--force` and `--skip-fuser` do not bypass this guard.
-- `vacuum` also checks for open handles with `fuser` and refuses to continue if the DB is busy. If `fuser` is unavailable from the trusted system directories, `vacuum` fails closed unless you pass `--skip-fuser`.
-- `vacuum` takes a single-instance lock (`<db>.oclean.lock`) so two vacuums cannot run at the same time against the same database; the lock is released and the lock file removed when the run ends.
-- Integrity is checked before and after the rebuild.
-- A verified backup is saved next to the DB as `<db>.backup.<timestamp>` unless `--no-backup` is used.
-- `oclean` does not delete sessions or decide what history matters. It only analyzes storage and rebuilds the file when asked.
-- Tests use temporary synthetic databases only. They never need OpenCode installed or touch a real user database.
+`ocdbc` is the Python tool that inspired this project. `oclean` keeps the same goal: check and shrink OpenCode's database safely, but works differently:
+
+- **One ready-to-run program**: no Python or package setup.
+- **Smarter by default**: shows how much space can be reclaimed and skips when it is below 50%; `--min-shrink-percent` overrides that.
+- **Safer cleaning**: builds and checks a smaller copy beside the original, then swaps it in. The old database becomes the backup, with no full-size copy needed.
+- **Protects your data**: stops if OpenCode is still open or something looks unsafe, and detects an interrupted cleanup on the next run.
+
+## Safety and recovery
+
+- **Close OpenCode before `vacuum`** (including `opencode service stop` if the desktop app is closed but the background service remains).
+- Reclaim below the threshold skips without modifying the DB or leaving backup/staging/lock artifacts.
+- Backups are the renamed original DB: `<db>.backup.<timestamp>` (or suffixed `.1`, `.2`, …), permissions capped at `0600`.
+- **Restore only with OpenCode fully closed**: `cp /path/to/opencode.db.backup.TIMESTAMP /path/to/opencode.db`, then verify before starting OpenCode.
+- Keep the backup until OpenCode starts cleanly. With `--no-backup`, the old DB is deleted after verification and cannot be restored through `oclean`.
+- If a crash interrupts a swap, the next run fails closed on `<db>.oclean-recovery`. With OpenCode fully closed, restore the recorded backup if needed, verify, then remove the marker (`rm <marker>`).
+- Tests use only temporary synthetic databases and stubbed process checks; no real user DB or real `pgrep`/`fuser` binaries are touched.
 
 ## Troubleshooting
 
-**`Database not found`**
-Check the path. The default is `~/.local/share/opencode/opencode.db`. Use `--path` if your database lives elsewhere.
-
-**`Database is in use by PID(s)`**
-OpenCode still has the database open. Quit OpenCode completely and run the command again.
-
-**`OpenCode is running`**
-`vacuum` aborts before making any changes when an `opencode` process is detected. Close OpenCode completely, then run it again. `--force` and `--skip-fuser` do not bypass this guard.
-
-**`Could not verify whether OpenCode is running`**
-The process check failed (for example, `pgrep` is unavailable from the trusted system directories, untrusted, or timed out). `vacuum` refuses to continue without verifying that OpenCode is closed. Install `pgrep` in a trusted system directory (`/usr/bin`, `/bin`, `/usr/sbin`, or `/sbin`) and make sure `PATH` does not need to supply it, then retry. `--skip-fuser` does not bypass this guard.
-
-**`Another oclean vacuum is already running`**
-Another `oclean vacuum` process is working on the same database. Wait for it to finish, then run the command again. The lock is released automatically when that process exits.
-
-**`fuser is not installed`**
-Install `fuser` in a trusted system directory (often via the `psmisc` package on Linux), or run `oclean vacuum --skip-fuser` only if you are certain OpenCode is closed. `fuser` is never resolved from `PATH`, so a copy in a user-writable directory will not be used.
-
-**Where is the backup?**
-The path is printed during the backup step and again in the results. It looks like:
-
-```text
-/path/to/opencode.db.backup.2026-07-22T123045
-```
-
-Restore it with:
-
-```bash
-cp /path/to/opencode.db.backup.TIMESTAMP /path/to/opencode.db
-```
-
-Keep the backup until you've checked that OpenCode starts and your sessions look right.
-
-**The report says the freelist is already small**
-If unused space is below 5%, VACUUM won't free much. You can skip it; running it would still enable incremental auto-vacuum.
+- **OpenCode is running**: close the desktop app. If it is already closed, stop its background service: `opencode service stop`.
+- **Database is in use by PID(s)**: close OpenCode and its background service (`opencode service stop`), check `lsof ~/.local/share/opencode/opencode.db`, then retry.
+- **Could not verify whether OpenCode is running / fuser not installed**: install the tool in a trusted system directory (`/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`); `--skip-fuser` covers only missing `fuser`.
+- **Another oclean vacuum is already running**: wait for the other run; the lock is released on exit.
+- **Refusing to operate on symlinked database path**: pass the real DB file, not a symlink.
+- **Insufficient free disk space**: free space next to the DB and retry.
+- **Swap recovery required**: follow the recorded paths/steps printed in the error while OpenCode is closed, then remove the marker.
+- **Below 50% threshold**: use `--min-shrink-percent=<value>` only if you still want a rebuild.
 
 ## Development
-
-```bash
-gofmt -w .
-go build ./...
-go test ./...
-go vet ./...
-```
-
-Or with the Makefile:
 
 ```bash
 make build
 make test
 make vet
-make cover       # writes coverage.out, prints coverage, fails below 85%
-make ci-local    # formatting, vet, race/shuffled tests, coverage, build smoke
-make security    # govulncheck + gosec (downloads pinned tool versions)
-make staticcheck # staticcheck (downloads pinned tool version)
+make cover       # coverage gate: 85%
+make ci-local    # fmt check, vet, race/shuffle tests, coverage, build smoke
+make security    # govulncheck + gosec
+make staticcheck # staticcheck
 ```
 
-CI runs the same checks in `.github/workflows/ci.yml`: formatting, vet,
-race/shuffled tests, the 85% coverage gate for `internal/oclean`,
-`govulncheck`, `gosec`, `staticcheck`, a build, and safe `--help` smoke tests.
-Tests are hermetic and use only temporary synthetic databases; CI never
-touches a real OpenCode database or real process checks.
+CI (`.github/workflows/ci.yml`) runs formatting, vet, `go test -race -shuffle=on`, the 85% coverage gate, `govulncheck`, `gosec`, `staticcheck`, a build, and `--help` smoke tests. Tests are hermetic and use temporary synthetic databases only.
 
-Layout:
+Layout: `cmd/oclean` entrypoint; `internal/oclean` CLI, formatting, stats, analyze, staged vacuum, swap/disk helpers, and synthetic tests.
 
-```text
-cmd/oclean/main.go        thin entrypoint
-internal/oclean/          CLI, formatting, stats, analyze, vacuum
-internal/oclean/*_test.go tests using synthetic temp databases
-tasks/                    task breakdown and tracking files
-```
-
-Dependencies: the Go standard library plus one direct external module,
-[`modernc.org/sqlite`](https://pkg.go.dev/modernc.org/sqlite) (pure Go, no
-CGO).
+Dependencies: Go standard library, pure-Go `modernc.org/sqlite`, and `golang.org/x/sys` for platform rename/disk-space helpers.
 
 ## Credits
 
-- Original idea and safety workflow: [chncaesar/opencode-db-clean](https://github.com/chncaesar/opencode-db-clean)
-- Go implementation: this repo (`oclean`)
+Original idea and safety workflow: [chncaesar/opencode-db-clean](https://github.com/chncaesar/opencode-db-clean)
 
 ## License
 

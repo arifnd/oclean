@@ -60,7 +60,7 @@ func TestVacuumPreVacuumRecheckOpenCodeStarts(t *testing.T) {
 		return []string{"555", "777"}, nil
 	})
 
-	code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force"})
+	code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force", "--min-shrink-percent=0"})
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1 (stdout %q stderr %q)", code, out.String(), errOut.String())
 	}
@@ -68,7 +68,7 @@ func TestVacuumPreVacuumRecheckOpenCodeStarts(t *testing.T) {
 	for _, want := range []string{
 		"OpenCode is running", "555, 777", "final safety recheck before VACUUM",
 		"VACUUM was not started and the database was not modified",
-		"Backup already created:",
+		"cannot be skipped with --force or --skip-fuser",
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr missing %q:\n%s", want, stderr)
@@ -83,19 +83,14 @@ func TestVacuumPreVacuumRecheckOpenCodeStarts(t *testing.T) {
 	if strings.Contains(out.String(), "Enabling auto_vacuum") || strings.Contains(out.String(), "✓ VACUUM complete") {
 		t.Errorf("destructive VACUUM step ran after recheck abort:\n%s", out.String())
 	}
-	if !strings.Contains(out.String(), "Backup created") {
-		t.Errorf("output missing backup creation message:\n%s", out.String())
+	if backups, err := filepath.Glob(filepath.Join(dir, "*.backup.*")); err != nil || len(backups) != 0 {
+		t.Errorf("unexpected backups before staging = %v (err=%v)", backups, err)
 	}
-
-	backups, err := filepath.Glob(filepath.Join(dir, "*.backup.*"))
-	if err != nil {
-		t.Fatalf("glob backup: %v", err)
+	if strings.Contains(out.String(), "Staged database created") || strings.Contains(out.String(), "✓ VACUUM complete") {
+		t.Errorf("staging/swap ran after recheck abort:\n%s", out.String())
 	}
-	if len(backups) != 1 {
-		t.Fatalf("backups = %v, want exactly one preserved backup", backups)
-	}
-	if !strings.Contains(stderr, backups[0]) {
-		t.Errorf("stderr should report existing backup path %q:\n%s", backups[0], stderr)
+	if names := readDirNames(t, dir); len(names) != 1 || names[0] != "test.db" {
+		t.Errorf("directory contents = %v, want only test.db", names)
 	}
 	assertVacuumDidNotModifyDB(t, dir, dbPath, beforeBytes)
 }
@@ -134,7 +129,7 @@ func TestVacuumPreVacuumRecheckOpenCodeErrorFailsClosed(t *testing.T) {
 				return tt.second, tt.err
 			})
 
-			code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force", "--no-backup"})
+			code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force", "--no-backup", "--min-shrink-percent=0"})
 			if code != 1 {
 				t.Fatalf("exit code = %d, want 1", code)
 			}
@@ -190,13 +185,13 @@ func TestVacuumPreVacuumRecheckOpenCodeFlagsCannotBypass(t *testing.T) {
 				return []string{"909"}, nil
 			})
 
-			args := append([]string{"vacuum", "--path", dbPath}, tc.args...)
+			args := append([]string{"vacuum", "--path", dbPath, "--min-shrink-percent=0"}, tc.args...)
 			code := r.Run(context.Background(), args)
 			if code != 1 {
 				t.Fatalf("exit code = %d, want 1", code)
 			}
 			stderr := errOut.String()
-			for _, want := range []string{"OpenCode is running", "909", "Backup already created:", "VACUUM was not started"} {
+			for _, want := range []string{"OpenCode is running", "909", "VACUUM was not started"} {
 				if !strings.Contains(stderr, want) {
 					t.Errorf("stderr missing %q:\n%s", want, stderr)
 				}
@@ -204,9 +199,11 @@ func TestVacuumPreVacuumRecheckOpenCodeFlagsCannotBypass(t *testing.T) {
 			if strings.Contains(out.String(), "Enabling auto_vacuum") || strings.Contains(out.String(), "✓ VACUUM complete") {
 				t.Errorf("destructive VACUUM step ran despite recheck abort:\n%s", out.String())
 			}
-			backups, _ := filepath.Glob(filepath.Join(dir, "*.backup.*"))
-			if len(backups) != 1 {
-				t.Errorf("backups = %v, want one preserved backup", backups)
+			if backups, _ := filepath.Glob(filepath.Join(dir, "*.backup.*")); len(backups) != 0 {
+				t.Errorf("backups = %v, want no backup before staging", backups)
+			}
+			if names := readDirNames(t, dir); len(names) != 1 || names[0] != "test.db" {
+				t.Errorf("directory contents = %v, want only test.db", names)
 			}
 			assertVacuumDidNotModifyDB(t, dir, dbPath, beforeBytes)
 		})
@@ -226,13 +223,14 @@ func TestVacuumPreVacuumRecheckFuserOpenHandleAppears(t *testing.T) {
 	})
 	r, out, errOut := newTestRunner("", fuserChecker)
 
-	code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force", "--no-backup"})
+	code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force", "--no-backup", "--min-shrink-percent=0"})
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1 (stdout %q stderr %q)", code, out.String(), errOut.String())
 	}
 	stderr := errOut.String()
 	for _, want := range []string{
 		"Database is in use by PID(s): 888",
+		"opencode service stop",
 		"final safety recheck before VACUUM",
 		"VACUUM was not started and the database was not modified",
 	} {
@@ -265,7 +263,7 @@ func TestVacuumPreVacuumRecheckFuserErrorFailsClosed(t *testing.T) {
 	})
 	r, out, errOut := newTestRunner("", fuserChecker)
 
-	code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force", "--no-backup"})
+	code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force", "--no-backup", "--min-shrink-percent=0"})
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1", code)
 	}
@@ -303,7 +301,7 @@ func TestVacuumPreVacuumRecheckFuserUnavailableAtRecheck(t *testing.T) {
 			return nil, nil
 		})
 		r, out, errOut := newTestRunner("", fuserChecker)
-		code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force", "--no-backup"})
+		code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force", "--no-backup", "--min-shrink-percent=0"})
 		if code != 1 {
 			t.Fatalf("exit code = %d, want 1", code)
 		}
@@ -336,7 +334,7 @@ func TestVacuumPreVacuumRecheckFuserUnavailableAtRecheck(t *testing.T) {
 			return nil, nil
 		})
 		r, out, errOut := newTestRunner("", fuserChecker)
-		code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force", "--skip-fuser", "--no-backup"})
+		code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force", "--skip-fuser", "--no-backup", "--min-shrink-percent=0"})
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0 (stderr %q)\noutput:\n%s", code, errOut.String(), out.String())
 		}

@@ -48,6 +48,8 @@ type Runner struct {
 	ProcessChecker  ProcessChecker
 	OpenCodeChecker OpenCodeProcessChecker
 	VacuumLock      VacuumLock
+	FreeSpace       FreeSpaceChecker
+	Swap            SwapHelper
 }
 
 type analyzeOptions struct {
@@ -55,10 +57,11 @@ type analyzeOptions struct {
 }
 
 type vacuumOptions struct {
-	path      string
-	noBackup  bool
-	force     bool
-	skipFuser bool
+	path             string
+	noBackup         bool
+	force            bool
+	skipFuser        bool
+	minShrinkPercent float64
 }
 
 // DefaultDBPath returns the default OpenCode database path.
@@ -121,6 +124,12 @@ func (r *Runner) ensureDefaults() {
 	}
 	if r.VacuumLock == nil {
 		r.VacuumLock = &FileVacuumLock{}
+	}
+	if r.FreeSpace == nil {
+		r.FreeSpace = OSFreeSpaceChecker{}
+	}
+	if r.Swap == nil {
+		r.Swap = PlatformSwapHelper{}
 	}
 }
 
@@ -227,6 +236,7 @@ func (r *Runner) parseVacuum(args []string, rootNoColor bool) (vacuumOptions, in
 	fs.BoolVar(&opts.force, "force", false, "skip confirmation prompt")
 	fs.BoolVar(&opts.force, "f", false, "skip confirmation prompt")
 	fs.BoolVar(&opts.skipFuser, "skip-fuser", false, "proceed even if fuser is not installed")
+	fs.Float64Var(&opts.minShrinkPercent, "min-shrink-percent", 50, "minimum estimated reclaim percentage (0-100)")
 	fs.BoolVar(&noColor, "no-color", false, "disable colored output")
 	fs.BoolVar(&help, "help", false, "show help")
 	fs.BoolVar(&help, "h", false, "show help")
@@ -239,6 +249,10 @@ func (r *Runner) parseVacuum(args []string, rootNoColor bool) (vacuumOptions, in
 		r.Color = r.Color && !rootNoColor && !noColor
 		r.printVacuumHelp()
 		return opts, exitSuccess, true
+	}
+	if !(opts.minShrinkPercent >= 0 && opts.minShrinkPercent <= 100) {
+		fmt.Fprintf(r.Err, "oclean vacuum: invalid --min-shrink-percent %v: must be a number between 0 and 100\nRun 'oclean vacuum --help' for usage.\n", opts.minShrinkPercent)
+		return opts, exitUsage, true
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(r.Err, "oclean vacuum: unexpected argument %q\nRun 'oclean vacuum --help' for usage.\n", fs.Arg(0))
@@ -258,17 +272,25 @@ Usage:
 
 Commands:
   analyze    Inspect the database and show a health report (read-only, safe).
-  vacuum     Reclaim wasted space by rebuilding the database (creates a backup first).
+  vacuum     Preview reclaimable space, then rebuild via a staged swapped database.
 
 Options:
   --no-color   Disable colored output.
   -h, --help   Show this help.
 
+How vacuum works:
+  Shows an estimated reclaim percentage first. Below 50%% (default) it skips
+  without touching the database; override with --min-shrink-percent=<0-100>.
+  It builds a compacted staged database with VACUUM INTO, verifies integrity
+  and full schema/data parity, then swaps it in with a safe rename. The old
+  database becomes the timestamped backup unless --no-backup is used.
+  --force only skips the confirmation prompt and does not bypass the threshold.
+
 Examples:
   oclean analyze
   oclean analyze --path /tmp/my.db
   oclean vacuum
-  oclean vacuum --force
+  oclean vacuum --min-shrink-percent=25 --force
   oclean vacuum --skip-fuser --force
   oclean vacuum --no-backup --force
 
@@ -277,8 +299,11 @@ Default database:
 
 Safety:
   Close OpenCode before running 'vacuum'. 'vacuum' aborts if OpenCode is running
-  or has the database open. 'analyze' never modifies the database.
-  Run 'oclean <command> --help' for command-specific options.
+  or has the database open; --force and --skip-fuser do not bypass these guards.
+  If the desktop app is already closed but OpenCode still holds the database,
+  stop its background service: opencode service stop
+  'analyze' never modifies the database. Restore a backup only while OpenCode
+  is fully closed. Run 'oclean <command> --help' for command-specific options.
 `, defaultPath)
 }
 
@@ -298,38 +323,64 @@ Examples:
   oclean analyze
   oclean analyze --path /tmp/my.db
 
-This command only reads the database and never changes it.
+This command only reads the database and never changes it. It is safe to run
+while OpenCode is running. Use 'oclean vacuum' to preview and reclaim space.
 `, defaultPath)
 }
 
 func (r *Runner) printVacuumHelp() {
 	defaultPath := DefaultDBPath()
-	fmt.Fprintf(r.Out, `oclean vacuum — safely reclaim unused space in the OpenCode database
+	fmt.Fprintf(r.Out, `oclean vacuum — preview shrink, stage a compacted DB, then swap it safely
 
 Usage:
   oclean vacuum [options]
 
 Options:
-  --path <file>    Path to opencode.db (default: %s)
-  --no-backup      Skip the safety backup before vacuuming (risky; backup is recommended).
-  --force, -f      Skip the confirmation prompt.
-  --skip-fuser     Continue even if 'fuser' is not installed (does not bypass the running-OpenCode check).
-  --no-color       Disable colored output.
-  -h, --help       Show this help.
+  --path <file>             Path to opencode.db (default: %s)
+  --min-shrink-percent <0-100>
+                            Skip without changes if estimated reclaim is below
+                            this percentage. Default: 50 (0 allows any reclaim).
+  --no-backup               Do not keep the renamed original as a backup. The
+                            old database is removed after final verification;
+                            this is irreversible.
+  --force, -f               Skip the confirmation prompt. Does not bypass the
+                            minimum-shrink threshold or any safety check.
+  --skip-fuser              Continue even if 'fuser' is not installed (does not
+                            bypass the running-OpenCode check).
+  --no-color                Disable colored output.
+  -h, --help                Show this help.
 
 Examples:
   oclean vacuum
-  oclean vacuum --force
   oclean vacuum --path /tmp/my.db
+  oclean vacuum --min-shrink-percent=25
+  oclean vacuum --min-shrink-percent=0 --force
   oclean vacuum --skip-fuser --force
   oclean vacuum --no-backup --force
 
+How it works:
+  1. Previews current size, live data, freelist, estimated new DB size, and
+     estimated reclaim bytes/percentage.
+  2. Skips without changes when estimated reclaim is below the threshold
+     (unless --min-shrink-percent overrides it).
+  3. After confirmation: checkpoints WAL, checks integrity, checks free space,
+     and builds a compacted database with VACUUM INTO in a private staging dir.
+  4. Verifies integrity, WAL mode, auto_vacuum=INCREMENTAL, size, and full
+     logical parity (all tables, schema objects, user_version/application_id).
+  5. Safely renames the verified staged DB into place; the old main DB becomes
+     the timestamped backup (<db>.backup.<timestamp>) unless --no-backup is set.
+
 Safety:
-  Close OpenCode completely before running 'vacuum'. The command aborts with a
-  warning if an OpenCode process is running or has the database open; this guard
-  cannot be skipped with --force or --skip-fuser. It also takes a single-instance
-  lock so two vacuum runs cannot overlap. It flushes WAL, verifies integrity,
-  makes a backup, then rebuilds the database.
+  Close OpenCode completely before running 'vacuum'. The command aborts if an
+  OpenCode process is running, the database is open, a symlinked database path
+  is used, or space is insufficient; --force and --skip-fuser never bypass
+  these guards (the running-OpenCode check cannot be skipped with either).
+  If the desktop app is already closed but OpenCode still holds the database,
+  stop its background service: opencode service stop
+  A single-instance lock prevents overlapping vacuum runs.
+  If a crash leaves an incomplete swap, the next run fails closed on the
+  recovery marker (<db>.oclean-recovery) and prints recovery steps.
+  Restore a backup only with OpenCode fully closed, then verify before use.
 `, defaultPath)
 }
 

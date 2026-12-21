@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -48,8 +47,9 @@ func TestVacuumMissingDatabaseAndPathErrors(t *testing.T) {
 		if code != 1 {
 			t.Fatalf("exit code = %d, want 1", code)
 		}
-		if !strings.Contains(errOut.String(), "Database is in use by PID(s): 12, 34.") {
-			t.Errorf("stderr = %q, want formatted pid list", errOut.String())
+		if !strings.Contains(errOut.String(), "Database is in use by PID(s): 12, 34.") ||
+			!strings.Contains(errOut.String(), "opencode service stop") {
+			t.Errorf("stderr = %q, want formatted pid list and service stop hint", errOut.String())
 		}
 		if names := readDirNames(t, dir); len(names) != 1 || names[0] != "test.db" {
 			t.Errorf("directory contents = %v, want only test.db", names)
@@ -139,32 +139,37 @@ func TestVacuumMissingDatabaseAndPathErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("backup creation failure", func(t *testing.T) {
+	t.Run("insufficient free space fails before staging", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "test.db")
 		db := openTestDB(t, path)
 		makeLegacyFixture(t, db)
 		_ = db.Close()
 
-		backupDir := path + ".backup.2026-07-22T123045"
-		if err := os.Mkdir(backupDir, 0o755); err != nil {
-			t.Fatalf("mkdir at backup path: %v", err)
-		}
 		checker := &stubChecker{pids: []string{}}
 		r, _, errOut := newTestRunner("", checker)
-		code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force"})
+		r.FreeSpace = FreeSpaceCheckerFunc(func(context.Context, string) (uint64, error) {
+			return 0, nil
+		})
+		code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force", "--min-shrink-percent=0"})
 		if code != 1 {
 			t.Fatalf("exit code = %d, want 1", code)
 		}
-		if !strings.Contains(errOut.String(), "Failed to create backup") {
-			t.Errorf("stderr = %q, want backup creation failure", errOut.String())
+		if !strings.Contains(errOut.String(), "Insufficient free disk space") {
+			t.Errorf("stderr = %q, want free-space failure", errOut.String())
 		}
 		stats, err := CollectStats(context.Background(), path, nil)
 		if err != nil {
 			t.Fatalf("CollectStats: %v", err)
 		}
 		if stats.AutoVacuum != 0 {
-			t.Errorf("auto_vacuum = %d, want 0 when backup fails before vacuum", stats.AutoVacuum)
+			t.Errorf("auto_vacuum = %d, want 0 when free-space preflight fails", stats.AutoVacuum)
+		}
+		if matches, _ := filepath.Glob(filepath.Join(dir, "*.backup.*")); len(matches) != 0 {
+			t.Errorf("unexpected backups: %v", matches)
+		}
+		if names := readDirNames(t, dir); len(names) != 1 || names[0] != "test.db" {
+			t.Errorf("directory contents = %v, want only test.db", names)
 		}
 	})
 }
@@ -189,7 +194,7 @@ func TestVacuumConfirmationAcceptedInputs(t *testing.T) {
 
 			checker := &stubChecker{pids: []string{}}
 			r, out, errOut := newTestRunner(tt.input, checker)
-			code := r.Run(context.Background(), []string{"vacuum", "--path", path})
+			code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--min-shrink-percent=0"})
 			if code != 0 {
 				t.Fatalf("exit code = %d, want 0 (stderr %q)\noutput:\n%s", code, errOut.String(), out.String())
 			}
@@ -228,7 +233,7 @@ func TestVacuumConfirmationCanceledInputs(t *testing.T) {
 
 			checker := &stubChecker{pids: []string{}}
 			r, out, _ := newTestRunner(tt.input, checker)
-			code := r.Run(context.Background(), []string{"vacuum", "--path", path})
+			code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--min-shrink-percent=0"})
 			if code != 0 {
 				t.Fatalf("exit code = %d, want 0 for cancelled confirmation", code)
 			}
@@ -314,90 +319,11 @@ func TestVacuumReclaimsBloat(t *testing.T) {
 	}
 }
 
-func TestCopyFileMetadataAndErrors(t *testing.T) {
-	dir := t.TempDir()
-	src := filepath.Join(dir, "src.db")
-	content := []byte("sqlite-content-example")
-	if err := os.WriteFile(src, content, 0o640); err != nil {
-		t.Fatalf("write src: %v", err)
-	}
-	fixed := time.Date(2025, 3, 4, 5, 6, 7, 0, time.Local)
-	if err := os.Chtimes(src, fixed, fixed); err != nil {
-		t.Fatalf("chtimes src: %v", err)
-	}
-
-	dst := filepath.Join(dir, "dst.db")
-	if err := copyFile(src, dst); err != nil {
-		t.Fatalf("copyFile: %v", err)
-	}
-	got, err := os.ReadFile(dst)
-	if err != nil {
-		t.Fatalf("read dst: %v", err)
-	}
-	if !bytes.Equal(got, content) {
-		t.Errorf("copied content = %q, want %q", got, content)
-	}
-	fi, err := os.Stat(dst)
-	if err != nil {
-		t.Fatalf("stat dst: %v", err)
-	}
-	if fi.Mode().Perm() != 0o640 {
-		t.Errorf("dst mode = %o, want 640", fi.Mode().Perm())
-	}
-	if !fi.ModTime().Truncate(time.Second).Equal(fixed.Truncate(time.Second)) {
-		t.Errorf("dst modtime = %v, want %v", fi.ModTime(), fixed)
-	}
-
-	// Overwriting an existing larger file must truncate it.
-	if err := os.WriteFile(dst, []byte("much longer existing content that must be truncated"), 0o600); err != nil {
-		t.Fatalf("prepare overwrite: %v", err)
-	}
-	if err := copyFile(src, dst); err != nil {
-		t.Fatalf("copyFile overwrite: %v", err)
-	}
-	got, err = os.ReadFile(dst)
-	if err != nil {
-		t.Fatalf("read overwritten dst: %v", err)
-	}
-	if !bytes.Equal(got, content) {
-		t.Errorf("overwritten content = %q, want %q", got, content)
-	}
-
-	// Missing source.
-	missingOut := filepath.Join(dir, "missing-out.db")
-	if err := copyFile(filepath.Join(dir, "missing-src.db"), missingOut); err == nil {
-		t.Errorf("copyFile from missing source returned nil error")
-	}
-	if _, err := os.Stat(missingOut); !os.IsNotExist(err) {
-		t.Errorf("destination created for missing source (stat err=%v)", err)
-	}
-
-	// Missing destination directory.
-	if err := copyFile(src, filepath.Join(dir, "no-such-dir", "out.db")); err == nil {
-		t.Errorf("copyFile into missing directory returned nil error")
-	}
-
-	// Read error (source is a directory) should clean up the partial destination.
-	if runtime.GOOS != "windows" {
-		srcDir := filepath.Join(dir, "srcdir")
-		if err := os.Mkdir(srcDir, 0o755); err != nil {
-			t.Fatalf("mkdir srcDir: %v", err)
-		}
-		partial := filepath.Join(dir, "partial.db")
-		if err := copyFile(srcDir, partial); err == nil {
-			t.Errorf("copyFile from directory returned nil error")
-		}
-		if _, err := os.Stat(partial); !os.IsNotExist(err) {
-			t.Errorf("partial destination was not cleaned up (stat err=%v)", err)
-		}
-	}
-}
-
 func TestRestoreHintAndVacuumResultsRendering(t *testing.T) {
-	if got, want := restoreHint("/tmp/b.db", "/tmp/db"), "\n  Restore from backup: cp /tmp/b.db /tmp/db"; got != want {
+	if got, want := restoreHint("/tmp/b.db", "/tmp/db"), "\n  Restore from backup with OpenCode fully closed: cp /tmp/b.db /tmp/db"; got != want {
 		t.Errorf("restoreHint with backup = %q, want %q", got, want)
 	}
-	if got, want := restoreHint("", "/tmp/db"), "\n  No backup was created (--no-backup was used)."; got != want {
+	if got, want := restoreHint("", "/tmp/db"), "\n  No backup was created (--no-backup was used); the previous database was removed after verification."; got != want {
 		t.Errorf("restoreHint without backup = %q, want %q", got, want)
 	}
 
@@ -444,57 +370,6 @@ func TestRestoreHintAndVacuumResultsRendering(t *testing.T) {
 	if strings.Contains(out.String(), "NaN") || !strings.Contains(out.String(), "Reclaimed: 0 B") {
 		t.Errorf("zero-size results output unexpected:\n%s", out.String())
 	}
-}
-
-func TestVacuumWithProgressCleanup(t *testing.T) {
-	t.Run("canceled context leaves no temp file", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "test.db")
-		db := openTestDB(t, path)
-		makeCurrentFixture(t, db)
-		conn, err := db.Conn(context.Background())
-		if err != nil {
-			t.Fatalf("db.Conn: %v", err)
-		}
-		defer conn.Close()
-
-		if err := os.WriteFile(path+"-vacuum", []byte("stale"), 0o600); err != nil {
-			t.Fatalf("write stale temp: %v", err)
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		var out bytes.Buffer
-		if err := vacuumWithProgress(ctx, conn, path, &out); err == nil {
-			t.Fatal("vacuumWithProgress with canceled context returned nil error")
-		}
-		if _, err := os.Stat(path + "-vacuum"); !os.IsNotExist(err) {
-			t.Errorf("vacuum temp file remains after failure (stat err=%v)", err)
-		}
-	})
-
-	t.Run("stale non-empty directory temp path errors", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "test.db")
-		db := openTestDB(t, path)
-		makeLegacyFixture(t, db)
-		conn, err := db.Conn(context.Background())
-		if err != nil {
-			t.Fatalf("db.Conn: %v", err)
-		}
-		defer conn.Close()
-
-		tempPath := path + "-vacuum"
-		if err := os.Mkdir(tempPath, 0o755); err != nil {
-			t.Fatalf("mkdir temp path: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(tempPath, "child"), []byte("x"), 0o600); err != nil {
-			t.Fatalf("write temp child: %v", err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(tempPath) })
-
-		err = vacuumWithProgress(context.Background(), conn, path, &bytes.Buffer{})
-		if err == nil || !strings.Contains(err.Error(), "remove stale vacuum temp file") {
-			t.Errorf("err = %v, want stale temp removal error", err)
-		}
-	})
 }
 
 func TestWithRWConnErrors(t *testing.T) {
@@ -622,6 +497,9 @@ func TestTypedVacuumFailuresPreserveMessagesAndExitCodes(t *testing.T) {
 		if !strings.Contains(errOut.String(), "OpenCode is running") {
 			t.Errorf("stderr = %q, want existing running message", errOut.String())
 		}
+		if strings.Contains(errOut.String(), "opencode service stop") {
+			t.Errorf("stderr = %q, running-OpenCode message should not show background-service hint", errOut.String())
+		}
 	})
 
 	t.Run("database busy", func(t *testing.T) {
@@ -637,8 +515,9 @@ func TestTypedVacuumFailuresPreserveMessagesAndExitCodes(t *testing.T) {
 		if runErr.Path != path || strings.Join(runErr.PIDs, ",") != "12,34" {
 			t.Errorf("RunError context = %+v, want path and PIDs", runErr)
 		}
-		if !strings.Contains(errOut.String(), "Database is in use by PID(s): 12, 34.") {
-			t.Errorf("stderr = %q, want busy message", errOut.String())
+		if !strings.Contains(errOut.String(), "Database is in use by PID(s): 12, 34.") ||
+			!strings.Contains(errOut.String(), "opencode service stop") {
+			t.Errorf("stderr = %q, want busy message and service stop hint", errOut.String())
 		}
 	})
 
@@ -665,25 +544,26 @@ func TestTypedVacuumFailuresPreserveMessagesAndExitCodes(t *testing.T) {
 	})
 
 	t.Run("backup failure wraps underlying OS error", func(t *testing.T) {
-		_, path := legacyDB(t)
-		backupPath := path + ".backup.2026-07-22T123045"
-		if err := os.Mkdir(backupPath, 0o755); err != nil {
-			t.Fatalf("mkdir at backup path: %v", err)
-		}
+		dir, path := legacyDB(t)
+		cause := &os.PathError{Op: "rename", Path: path, Err: os.ErrPermission}
 		r, _, errOut := newTestRunner("", &stubChecker{pids: []string{}})
 		r.ensureDefaults()
+		r.Swap = failingSwapHelper{renameErr: cause}
 		err := r.runVacuum(context.Background(), vacuumOptions{path: path, force: true})
 		assertTypedExit(t, func() int {
-			return r.Run(context.Background(), []string{"vacuum", "--path", path, "--force"})
+			return r.Run(context.Background(), []string{"vacuum", "--path", path, "--force", "--min-shrink-percent=0"})
 		}, err, ErrBackupFailed, errOut)
 		var runErr *RunError
 		errors.As(err, &runErr)
 		var pathErr *os.PathError
-		if runErr.Path != backupPath || !errors.As(err, &pathErr) {
+		if !strings.HasPrefix(runErr.Path, path+".backup.") || !errors.As(err, &pathErr) {
 			t.Errorf("RunError = %+v, underlying PathError reachable=%v, want backup path and wrapped OS error", runErr, errors.As(err, &pathErr))
 		}
 		if !strings.Contains(errOut.String(), "Failed to create backup") {
 			t.Errorf("stderr = %q, want backup failure message", errOut.String())
+		}
+		if names := readDirNames(t, dir); len(names) != 1 || names[0] != "test.db" {
+			t.Errorf("directory contents = %v, want only test.db after failed backup", names)
 		}
 	})
 
@@ -746,3 +626,24 @@ func TestTypedVacuumFailuresPreserveMessagesAndExitCodes(t *testing.T) {
 		}
 	})
 }
+
+type failingSwapHelper struct {
+	renameErr error
+	swapErr   error
+}
+
+func (f failingSwapHelper) RenameNoReplace(oldPath, newPath string) error {
+	if f.renameErr != nil {
+		return f.renameErr
+	}
+	return PlatformSwapHelper{}.RenameNoReplace(oldPath, newPath)
+}
+
+func (f failingSwapHelper) Exchange(aPath, bPath string) error {
+	if f.swapErr != nil {
+		return f.swapErr
+	}
+	return errExchangeUnsupported
+}
+
+func (f failingSwapHelper) SyncDir(string) error { return nil }

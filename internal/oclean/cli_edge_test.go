@@ -314,7 +314,7 @@ func TestCLIFlagEdgeCases(t *testing.T) {
 			ProcessChecker:  checker,
 			OpenCodeChecker: OpenCodeProcessCheckerFunc(noOpenCodeRunning),
 		}
-		code, stdout, stderr := runCLIWithRunner(t, r, "vacuum", "--path", path, "-f", "--no-backup")
+		code, stdout, stderr := runCLIWithRunner(t, r, "vacuum", "--path", path, "-f", "--no-backup", "--min-shrink-percent=0")
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0 (stderr %q)", code, stderr)
 		}

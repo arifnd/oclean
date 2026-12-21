@@ -161,7 +161,7 @@ func TestVacuumRefusesSecondInstanceWithRealLock(t *testing.T) {
 
 	fuserChecker := &stubChecker{pids: []string{}}
 	r, out, errOut := newTestRunner("", fuserChecker)
-	code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force"})
+	code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force", "--min-shrink-percent=0"})
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1 (stdout %q stderr %q)", code, out.String(), errOut.String())
 	}
@@ -207,7 +207,7 @@ func TestVacuumLockIntegration(t *testing.T) {
 		fake := &fakeVacuumLock{}
 		r, out, errOut := newTestRunner("", &stubChecker{pids: []string{}})
 		r.VacuumLock = fake
-		code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force", "--no-backup"})
+		code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force", "--no-backup", "--min-shrink-percent=0"})
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0 (stderr %q)\n%s", code, errOut.String(), out.String())
 		}
@@ -232,7 +232,7 @@ func TestVacuumLockIntegration(t *testing.T) {
 		fake := &fakeVacuumLock{}
 		r, out, _ := newTestRunner("n\n", &stubChecker{pids: []string{}})
 		r.VacuumLock = fake
-		code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath})
+		code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--min-shrink-percent=0"})
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0", code)
 		}
@@ -261,7 +261,7 @@ func TestVacuumLockIntegration(t *testing.T) {
 		fake := &fakeVacuumLock{acquireErr: errors.New("lock exploded")}
 		r, out, errOut := newTestRunner("", &stubChecker{pids: []string{}})
 		r.VacuumLock = fake
-		code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force"})
+		code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force", "--min-shrink-percent=0"})
 		if code != 1 {
 			t.Fatalf("exit code = %d, want 1", code)
 		}
@@ -299,7 +299,7 @@ func TestVacuumLockIntegration(t *testing.T) {
 		fake := &fakeVacuumLock{releaseErr: errors.New("unlock failed")}
 		r, _, errOut := newTestRunner("", &stubChecker{pids: []string{}})
 		r.VacuumLock = fake
-		code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force", "--no-backup"})
+		code := r.Run(context.Background(), []string{"vacuum", "--path", dbPath, "--force", "--no-backup", "--min-shrink-percent=0"})
 		if code != 1 {
 			t.Fatalf("exit code = %d, want 1 when Release fails", code)
 		}
