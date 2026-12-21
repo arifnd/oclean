@@ -130,8 +130,8 @@ func TestHelp(t *testing.T) {
 			t.Fatalf("exit code = %d, want 0 (stderr %q)", code, errOut)
 		}
 		for _, want := range []string{
-			"oclean", "analyze", "vacuum", "read-only", "backup",
-			"--path", "--no-backup", "--force", "--skip-fuser",
+			"oclean", "analyze", "vacuum", "version", "read-only", "backup",
+			"--path", "--no-backup", "--force", "--skip-fuser", "--version",
 			"Examples:", "Default database:", "opencode.db", "Close OpenCode",
 			"opencode service stop",
 		} {

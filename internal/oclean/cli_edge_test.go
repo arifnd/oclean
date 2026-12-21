@@ -185,6 +185,68 @@ func runCLIWithRunner(t *testing.T, r *Runner, args ...string) (int, string, str
 	return code, r.Out.(*bytes.Buffer).String(), r.Err.(*bytes.Buffer).String()
 }
 
+func TestVersionOutput(t *testing.T) {
+	original := Version
+	t.Cleanup(func() { Version = original })
+
+	if Version != "dev" {
+		t.Fatalf("default Version = %q, want %q", Version, "dev")
+	}
+
+	run := func(args ...string) (int, string, string) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		r := &Runner{Out: &out, Err: &errOut, In: strings.NewReader("")}
+		code := r.Run(context.Background(), args)
+		return code, out.String(), errOut.String()
+	}
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "flag", args: []string{"--version"}},
+		{name: "command", args: []string{"version"}},
+	} {
+		t.Run(tc.name+" default", func(t *testing.T) {
+			Version = "dev"
+			code, out, errOut := run(tc.args...)
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0 (stderr %q)", code, errOut)
+			}
+			if out != "oclean dev\n" {
+				t.Errorf("stdout = %q, want %q", out, "oclean dev\n")
+			}
+			if errOut != "" {
+				t.Errorf("stderr = %q, want empty", errOut)
+			}
+		})
+		t.Run(tc.name+" stamped", func(t *testing.T) {
+			Version = "v0.1.0"
+			code, out, errOut := run(tc.args...)
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0 (stderr %q)", code, errOut)
+			}
+			if out != "oclean v0.1.0\n" {
+				t.Errorf("stdout = %q, want %q", out, "oclean v0.1.0\n")
+			}
+			if errOut != "" {
+				t.Errorf("stderr = %q, want empty", errOut)
+			}
+		})
+	}
+
+	t.Run("version rejects extra arguments", func(t *testing.T) {
+		code, _, errOut := run("version", "extra")
+		if code != 2 {
+			t.Fatalf("exit code = %d, want 2", code)
+		}
+		if !strings.Contains(errOut, "unexpected argument") {
+			t.Errorf("stderr = %q, want unexpected argument", errOut)
+		}
+	})
+}
+
 func TestCLIFlagEdgeCases(t *testing.T) {
 	t.Run("unknown root option", func(t *testing.T) {
 		r := &Runner{Out: &bytes.Buffer{}, Err: &bytes.Buffer{}}

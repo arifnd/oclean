@@ -11,6 +11,10 @@ import (
 	"time"
 )
 
+// Version is the build version reported by --version and the version command.
+// Release builds override it with -ldflags "-X oclean/internal/oclean.Version=...".
+var Version = "dev"
+
 // ProcessChecker reports which process IDs currently have the database open.
 type ProcessChecker interface {
 	Check(ctx context.Context, dbPath string) ([]string, error)
@@ -140,6 +144,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 
 	noColor := false
 	rootHelp := false
+	rootVersion := false
 	var command string
 	var rest []string
 
@@ -150,6 +155,8 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 			noColor = true
 		case arg == "-h" || arg == "--help":
 			rootHelp = true
+		case arg == "--version":
+			rootVersion = true
 		case strings.HasPrefix(arg, "-"):
 			fmt.Fprintf(r.Err, "oclean: unknown option %q\nRun 'oclean --help' for usage.\n", arg)
 			return exitUsage
@@ -160,6 +167,10 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		}
 	}
 
+	if rootVersion {
+		r.printVersion()
+		return exitSuccess
+	}
 	if rootHelp {
 		r.printRootHelp()
 		return exitSuccess
@@ -182,6 +193,13 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 			return code
 		}
 		return r.reportCommandResult(r.runVacuum(ctx, opts))
+	case "version":
+		if len(rest) > 0 {
+			fmt.Fprintf(r.Err, "oclean version: unexpected argument %q\nRun 'oclean --help' for usage.\n", rest[0])
+			return exitUsage
+		}
+		r.printVersion()
+		return exitSuccess
 	default:
 		fmt.Fprintf(r.Err, "oclean: unknown command %q\nRun 'oclean --help' for usage.\n", command)
 		return exitUsage
@@ -262,20 +280,27 @@ func (r *Runner) parseVacuum(args []string, rootNoColor bool) (vacuumOptions, in
 	return opts, exitSuccess, false
 }
 
+func (r *Runner) printVersion() {
+	fmt.Fprintf(r.Out, "oclean %s\n", Version)
+}
+
 func (r *Runner) printRootHelp() {
 	defaultPath := DefaultDBPath()
 	fmt.Fprintf(r.Out, `oclean — safely inspect and shrink OpenCode's SQLite database
 
 Usage:
   oclean [--no-color] <command> [options]
+  oclean --version
   oclean --help
 
 Commands:
   analyze    Inspect the database and show a health report (read-only, safe).
   vacuum     Preview reclaimable space, then rebuild via a staged swapped database.
+  version    Show the build version.
 
 Options:
   --no-color   Disable colored output.
+  --version    Show the build version.
   -h, --help   Show this help.
 
 How vacuum works:

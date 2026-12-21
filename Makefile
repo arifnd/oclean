@@ -1,13 +1,18 @@
 BINARY := oclean
+VERSION ?= dev
 COVERAGE_MIN ?= 85
+VERSION_LDFLAGS := -X oclean/internal/oclean.Version=$(VERSION)
 GOVULNCHECK_VERSION ?= v1.11.0
 STATICCHECK_VERSION ?= v0.8.2
 GOSEC_VERSION ?= v2.30.0
 
-.PHONY: build test test-race vet fmt fmt-check cover smoke security staticcheck ci-local clean
+.PHONY: build release test test-race vet fmt fmt-check cover smoke security staticcheck ci-local clean
 
 build:
-	go build -o $(BINARY) ./cmd/oclean
+	go build -ldflags "$(VERSION_LDFLAGS)" -o $(BINARY) ./cmd/oclean
+
+release:
+	go build -ldflags "-s -w $(VERSION_LDFLAGS)" -o $(BINARY) ./cmd/oclean
 
 test:
 	go test ./...
@@ -42,6 +47,7 @@ cover:
 	}'
 
 smoke: build
+	./$(BINARY) --version
 	./$(BINARY) --help >/dev/null
 	./$(BINARY) analyze --help >/dev/null
 	./$(BINARY) vacuum --help >/dev/null

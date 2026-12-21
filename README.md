@@ -27,7 +27,7 @@ Credit for the original idea, safety flow, and report concept goes to the upstre
 | `oclean analyze` | Shows file size, live data, freelist, table stats, session ages, and largest messages. | Yes: read-only. |
 | `oclean vacuum` | Previews estimated reclaim; skips below 50% by default; otherwise stages a compacted DB with `VACUUM INTO`, verifies it, and swaps it in safely. | Changes DB after preview, confirmation, verification, and backup by default. |
 
-Built-in help: `oclean --help`, `oclean analyze --help`, `oclean vacuum --help`.
+Built-in help: `oclean --help`, `oclean analyze --help`, `oclean vacuum --help`. Check the build version with `oclean --version` or `oclean version`. Release history is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Build and run
 
@@ -38,6 +38,8 @@ go build -o oclean ./cmd/oclean
 ./oclean analyze
 ./oclean vacuum
 ```
+
+`oclean --version` prints `oclean dev` for local builds. Release builds stamp the version from the Makefile, for example `make build VERSION=v0.1.0` (or `make release VERSION=v0.1.0` for stripped binaries) prints `oclean v0.1.0`.
 
 `vacuum` runtime tools: `pgrep` and `fuser`. They are resolved only from trusted system directories (`/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`); `PATH` is ignored. Missing/untrusted tools fail closed (`--skip-fuser` waives only missing `fuser`, never the running-OpenCode guard).
 
@@ -88,6 +90,7 @@ Use --min-shrink-percent=<value> to override.
 | `--no-backup` | `vacuum` | Remove the old DB after final verification instead of keeping the renamed backup. **Irreversible.** |
 | `--skip-fuser` | `vacuum` | Continue if trusted `fuser` is missing. Never bypasses running-OpenCode or detected open-handle checks. |
 | `--no-color` | all | Disable ANSI colors (also auto-disabled for non-terminals). |
+| `--version`, `version` | root | Print the build version and exit without touching any database. |
 | `-h`, `--help` | all | Show help. |
 
 Examples:
@@ -137,6 +140,7 @@ oclean vacuum --no-backup --force   # irreversible
 
 ```bash
 make build
+make release VERSION=v0.1.0
 make test
 make vet
 make cover       # coverage gate: 85%
