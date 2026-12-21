@@ -172,63 +172,93 @@ func (c PgrepOpenCodeChecker) Check(ctx context.Context) ([]string, error) {
 	return pids, nil
 }
 
-func (r *Runner) runVacuum(ctx context.Context, opts vacuumOptions) (exitCode int) {
+func (r *Runner) runVacuum(ctx context.Context, opts vacuumOptions) (runErr error) {
 	start := time.Now()
 	dbPath := r.effectivePath(opts.path)
 	if _, err := os.Stat(dbPath); err != nil {
 		if os.IsNotExist(err) {
-			r.fail(fmt.Sprintf("Database not found: %s", dbPath))
-		} else {
-			r.fail(fmt.Sprintf("Cannot access database %s: %v", dbPath, err))
+			return &RunError{
+				Kind:    ErrDatabaseNotFound,
+				Path:    dbPath,
+				Err:     err,
+				Message: fmt.Sprintf("Database not found: %s", dbPath),
+			}
 		}
-		return 1
+		return &RunError{
+			Kind:    ErrDatabaseAccess,
+			Path:    dbPath,
+			Err:     err,
+			Message: fmt.Sprintf("Cannot access database %s: %v", dbPath, err),
+		}
 	}
 
 	// 0. Refuse to run while any OpenCode process is running. This guard cannot
 	// be bypassed with --force or --skip-fuser and fails closed if detection
 	// cannot be performed.
 	if r.OpenCodeChecker == nil {
-		r.fail("Could not verify whether OpenCode is running (process check unavailable).\n" +
-			"  Aborting without touching the database.\n" +
-			"  This check cannot be skipped with --force or --skip-fuser.")
-		return 1
+		return &RunError{
+			Kind: ErrCheckUnavailable,
+			Tool: "pgrep",
+			Path: dbPath,
+			Message: "Could not verify whether OpenCode is running (process check unavailable).\n" +
+				"  Aborting without touching the database.\n" +
+				"  This check cannot be skipped with --force or --skip-fuser.",
+		}
 	}
 	openCodePIDs, err := r.OpenCodeChecker.Check(ctx)
 	if err != nil {
-		r.fail(fmt.Sprintf(
-			"Could not verify whether OpenCode is running: %v\n"+
-				"  Aborting without touching the database.\n"+
-				"  Close OpenCode completely, then try again. "+
-				"This check cannot be skipped with --force or --skip-fuser.",
-			err,
-		))
-		return 1
+		return &RunError{
+			Kind: ErrCheckUnavailable,
+			Tool: "pgrep",
+			Path: dbPath,
+			Err:  err,
+			Message: fmt.Sprintf(
+				"Could not verify whether OpenCode is running: %v\n"+
+					"  Aborting without touching the database.\n"+
+					"  Close OpenCode completely, then try again. "+
+					"This check cannot be skipped with --force or --skip-fuser.",
+				err,
+			),
+		}
 	}
 	if openCodePIDs == nil {
-		r.fail("Could not verify whether OpenCode is running (process check unavailable).\n" +
-			"  Aborting without touching the database.\n" +
-			"  This check cannot be skipped with --force or --skip-fuser.")
-		return 1
+		return &RunError{
+			Kind: ErrCheckUnavailable,
+			Tool: "pgrep",
+			Path: dbPath,
+			Message: "Could not verify whether OpenCode is running (process check unavailable).\n" +
+				"  Aborting without touching the database.\n" +
+				"  This check cannot be skipped with --force or --skip-fuser.",
+		}
 	}
 	if len(openCodePIDs) > 0 {
-		r.fail(fmt.Sprintf(
-			"Warning: OpenCode is running (PID(s): %s).\n"+
-				"  Close OpenCode completely, then re-run 'oclean vacuum'.\n"+
-				"  This safety check cannot be skipped with --force or --skip-fuser.",
-			strings.Join(openCodePIDs, ", "),
-		))
-		return 1
+		return &RunError{
+			Kind: ErrOpenCodeRunning,
+			Path: dbPath,
+			PIDs: openCodePIDs,
+			Message: fmt.Sprintf(
+				"Warning: OpenCode is running (PID(s): %s).\n"+
+					"  Close OpenCode completely, then re-run 'oclean vacuum'.\n"+
+					"  This safety check cannot be skipped with --force or --skip-fuser.",
+				strings.Join(openCodePIDs, ", "),
+			),
+		}
 	}
 
 	// 1. Check that OpenCode is not holding the database file open.
 	pids, err := r.ProcessChecker.Check(ctx, dbPath)
 	if err != nil {
-		r.fail(fmt.Sprintf(
-			"Could not verify whether the database is in use: %v\n"+
-				"  Re-run with --skip-fuser only if you are certain OpenCode is not running.",
-			err,
-		))
-		return 1
+		return &RunError{
+			Kind: ErrCheckUnavailable,
+			Tool: "fuser",
+			Path: dbPath,
+			Err:  err,
+			Message: fmt.Sprintf(
+				"Could not verify whether the database is in use: %v\n"+
+					"  Re-run with --skip-fuser only if you are certain OpenCode is not running.",
+				err,
+			),
+		}
 	}
 	switch {
 	case pids == nil:
@@ -238,18 +268,26 @@ func (r *Runner) runVacuum(ctx context.Context, opts vacuumOptions) (exitCode in
 					"Proceeding because --skip-fuser was given.",
 			))
 		} else {
-			r.fail("Could not verify whether the database is in use.\n" +
-				"  fuser is not installed. Install it, or re-run with:\n" +
-				"    oclean vacuum --skip-fuser\n" +
-				"  (only if you are certain OpenCode is not running)")
-			return 1
+			return &RunError{
+				Kind: ErrCheckUnavailable,
+				Tool: "fuser",
+				Path: dbPath,
+				Message: "Could not verify whether the database is in use.\n" +
+					"  fuser is not installed. Install it, or re-run with:\n" +
+					"    oclean vacuum --skip-fuser\n" +
+					"  (only if you are certain OpenCode is not running)",
+			}
 		}
 	case len(pids) > 0:
-		r.fail(fmt.Sprintf(
-			"Database is in use by PID(s): %s.\n  Quit OpenCode completely, then re-run.",
-			strings.Join(pids, ", "),
-		))
-		return 1
+		return &RunError{
+			Kind: ErrDatabaseBusy,
+			Path: dbPath,
+			PIDs: pids,
+			Message: fmt.Sprintf(
+				"Database is in use by PID(s): %s.\n  Quit OpenCode completely, then re-run.",
+				strings.Join(pids, ", "),
+			),
+		}
 	default:
 		r.ok("No process has the database open")
 		r.info(r.c("dim",
@@ -261,30 +299,48 @@ func (r *Runner) runVacuum(ctx context.Context, opts vacuumOptions) (exitCode in
 	// 1b. Acquire a single-instance advisory lock before reading or mutating
 	// the database.
 	if r.VacuumLock == nil {
-		r.fail("Could not acquire vacuum lock (lock manager unavailable).\n" +
-			"  Aborting without touching the database.")
-		return 1
+		return &RunError{
+			Kind: ErrLockFailed,
+			Path: dbPath,
+			Message: "Could not acquire vacuum lock (lock manager unavailable).\n" +
+				"  Aborting without touching the database.",
+		}
 	}
 	vacuumLock := r.VacuumLock
 	if err := vacuumLock.Acquire(ctx, dbPath); err != nil {
 		if errors.Is(err, ErrVacuumLocked) {
-			r.fail(fmt.Sprintf(
-				"Another oclean vacuum is already running for %s.\n  Wait for it to finish, then try again.",
-				dbPath,
-			))
-		} else {
-			r.fail(fmt.Sprintf(
+			return &RunError{
+				Kind: ErrVacuumLocked,
+				Path: dbPath,
+				Err:  err,
+				Message: fmt.Sprintf(
+					"Another oclean vacuum is already running for %s.\n  Wait for it to finish, then try again.",
+					dbPath,
+				),
+			}
+		}
+		return &RunError{
+			Kind: ErrLockFailed,
+			Path: dbPath,
+			Err:  err,
+			Message: fmt.Sprintf(
 				"Could not acquire vacuum lock: %v\n  Aborting without touching the database.",
 				err,
-			))
+			),
 		}
-		return 1
 	}
 	defer func() {
 		if err := vacuumLock.Release(); err != nil {
-			r.fail(fmt.Sprintf("Failed to release vacuum lock: %v", err))
-			if exitCode == 0 {
-				exitCode = 1
+			releaseErr := &RunError{
+				Kind:    ErrLockFailed,
+				Path:    dbPath,
+				Err:     err,
+				Message: fmt.Sprintf("Failed to release vacuum lock: %v", err),
+			}
+			if runErr == nil {
+				runErr = releaseErr
+			} else {
+				runErr = errors.Join(runErr, releaseErr)
 			}
 		}
 	}()
@@ -292,8 +348,12 @@ func (r *Runner) runVacuum(ctx context.Context, opts vacuumOptions) (exitCode in
 	// 2. Collect before stats.
 	before, err := CollectStats(ctx, dbPath, r.Err)
 	if err != nil {
-		r.fail(fmt.Sprintf("Failed to read database: %v", err))
-		return 1
+		return &RunError{
+			Kind:    ErrDatabaseRead,
+			Path:    dbPath,
+			Err:     err,
+			Message: fmt.Sprintf("Failed to read database: %v", err),
+		}
 	}
 
 	fmt.Fprintln(r.Out)
@@ -313,12 +373,12 @@ func (r *Runner) runVacuum(ctx context.Context, opts vacuumOptions) (exitCode in
 		fmt.Fprintln(r.Out)
 		if readErr != nil && line == "" {
 			r.info("Cancelled.")
-			return 0
+			return nil
 		}
 		resp := strings.ToLower(strings.TrimSpace(line))
 		if resp != "y" && resp != "yes" {
 			r.info("Cancelled.")
-			return 0
+			return nil
 		}
 	}
 
@@ -326,20 +386,31 @@ func (r *Runner) runVacuum(ctx context.Context, opts vacuumOptions) (exitCode in
 	fmt.Fprintln(r.Out)
 	r.info("Checkpointing WAL …")
 	if err := checkpointWAL(ctx, dbPath); err != nil {
-		r.fail(fmt.Sprintf("WAL checkpoint failed: %v", err))
-		return 1
+		return &RunError{
+			Kind:    ErrCheckpointFailed,
+			Path:    dbPath,
+			Err:     err,
+			Message: fmt.Sprintf("WAL checkpoint failed: %v", err),
+		}
 	}
 	r.ok("WAL checkpointed")
 
 	r.info("Running integrity check …")
 	result, err := integrityCheck(ctx, dbPath)
 	if err != nil {
-		r.fail(fmt.Sprintf("Integrity check failed: %v\n  Aborting.", err))
-		return 1
+		return &RunError{
+			Kind:    ErrIntegrityFailed,
+			Path:    dbPath,
+			Err:     err,
+			Message: fmt.Sprintf("Integrity check failed: %v\n  Aborting.", err),
+		}
 	}
 	if result != "ok" {
-		r.fail(fmt.Sprintf("Integrity check failed: %s\n  Aborting.", result))
-		return 1
+		return &RunError{
+			Kind:    ErrIntegrityFailed,
+			Path:    dbPath,
+			Message: fmt.Sprintf("Integrity check failed: %s\n  Aborting.", result),
+		}
 	}
 	r.ok("Integrity check passed")
 
@@ -351,25 +422,40 @@ func (r *Runner) runVacuum(ctx context.Context, opts vacuumOptions) (exitCode in
 		r.info("Creating backup …")
 		r.info("  " + backupPath)
 		if err := copyFile(dbPath, backupPath); err != nil {
-			r.fail(fmt.Sprintf("Failed to create backup: %v", err))
-			return 1
+			return &RunError{
+				Kind:    ErrBackupFailed,
+				Path:    backupPath,
+				Err:     diskFullError(backupPath, err),
+				Message: fmt.Sprintf("Failed to create backup: %v", err),
+			}
 		}
 		fi, err := os.Stat(backupPath)
 		if err != nil {
-			r.fail(fmt.Sprintf("Failed to read backup size: %v", err))
-			return 1
+			return &RunError{
+				Kind:    ErrBackupFailed,
+				Path:    backupPath,
+				Err:     err,
+				Message: fmt.Sprintf("Failed to read backup size: %v", err),
+			}
 		}
 		r.ok(fmt.Sprintf("Backup created (%s)", fmtBytes(fi.Size())))
 
 		r.info("Verifying backup integrity …")
 		backupResult, err := integrityCheck(ctx, backupPath)
 		if err != nil {
-			r.fail(fmt.Sprintf("Failed to verify backup: %v", err))
-			return 1
+			return &RunError{
+				Kind:    ErrBackupFailed,
+				Path:    backupPath,
+				Err:     err,
+				Message: fmt.Sprintf("Failed to verify backup: %v", err),
+			}
 		}
 		if backupResult != "ok" {
-			r.fail(fmt.Sprintf("Backup integrity check failed: %s\n  Backup at %s may be corrupt.", backupResult, backupPath))
-			return 1
+			return &RunError{
+				Kind:    ErrBackupFailed,
+				Path:    backupPath,
+				Message: fmt.Sprintf("Backup integrity check failed: %s\n  Backup at %s may be corrupt.", backupResult, backupPath),
+			}
 		}
 		r.ok("Backup integrity verified")
 	} else {
@@ -378,74 +464,124 @@ func (r *Runner) runVacuum(ctx context.Context, opts vacuumOptions) (exitCode in
 
 	// 5b. Recheck OpenCode processes and open DB handles immediately before the
 	// destructive VACUUM step; never rely only on the initial preflight.
-	if !r.recheckBeforeVacuum(ctx, dbPath, opts, backupPath) {
-		return 1
+	if err := r.recheckBeforeVacuum(ctx, dbPath, opts, backupPath); err != nil {
+		return err
 	}
 
 	// 6. Execute VACUUM sequence on one dedicated connection.
 	r.info("Enabling auto_vacuum = INCREMENTAL …")
 	err = withRWConn(ctx, dbPath, func(conn *sql.Conn) error {
 		if err := execRowsPragma(ctx, conn, "PRAGMA auto_vacuum = INCREMENTAL"); err != nil {
-			return fmt.Errorf("Failed to set auto_vacuum: %v", err)
+			return &RunError{
+				Kind:    ErrVacuumFailed,
+				Path:    dbPath,
+				Err:     err,
+				Message: fmt.Sprintf("Failed to set auto_vacuum: %v", err),
+			}
 		}
 
 		r.info("Running VACUUM (may take 30–90 seconds) …")
 		if err := vacuumWithProgress(ctx, conn, dbPath, r.Out); err != nil {
-			return fmt.Errorf("VACUUM failed: %v", err)
+			return &RunError{
+				Kind:    ErrVacuumFailed,
+				Path:    dbPath,
+				Err:     err,
+				Message: fmt.Sprintf("VACUUM failed: %v", err),
+			}
 		}
 		r.ok("VACUUM complete")
 
 		var mode int64
 		if err := conn.QueryRowContext(ctx, "PRAGMA auto_vacuum").Scan(&mode); err != nil {
-			return fmt.Errorf("Failed to read auto_vacuum: %v", err)
+			return &RunError{
+				Kind:    ErrVacuumFailed,
+				Path:    dbPath,
+				Err:     err,
+				Message: fmt.Sprintf("Failed to read auto_vacuum: %v", err),
+			}
 		}
 		if mode != 2 {
-			return fmt.Errorf("Could not enable incremental vacuum (mode: %s)", autoVacuumLabel(int(mode)))
+			return &RunError{
+				Kind:    ErrVacuumFailed,
+				Path:    dbPath,
+				Message: fmt.Sprintf("Could not enable incremental vacuum (mode: %s)", autoVacuumLabel(int(mode))),
+			}
 		}
 		r.ok(fmt.Sprintf("auto_vacuum set to %s", autoVacuumLabel(int(mode))))
 
 		r.info("Re-enabling WAL journal mode …")
 		if err := execRowsPragma(ctx, conn, "PRAGMA journal_mode = WAL"); err != nil {
-			return fmt.Errorf("Failed to re-enable WAL journal mode: %v", err)
+			return &RunError{
+				Kind:    ErrVacuumFailed,
+				Path:    dbPath,
+				Err:     err,
+				Message: fmt.Sprintf("Failed to re-enable WAL journal mode: %v", err),
+			}
 		}
 		var journal string
 		if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journal); err != nil {
-			return fmt.Errorf("Failed to read journal_mode: %v", err)
+			return &RunError{
+				Kind:    ErrVacuumFailed,
+				Path:    dbPath,
+				Err:     err,
+				Message: fmt.Sprintf("Failed to read journal_mode: %v", err),
+			}
 		}
 		r.ok(fmt.Sprintf("journal_mode = %s", journal))
 
 		r.info("Running final integrity check …")
 		var finalResult string
 		if err := conn.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&finalResult); err != nil {
-			return fmt.Errorf("Post-VACUUM integrity check failed: %v%s", err, restoreHint(backupPath, dbPath))
+			return &RunError{
+				Kind:    ErrIntegrityFailed,
+				Path:    dbPath,
+				Err:     err,
+				Message: fmt.Sprintf("Post-VACUUM integrity check failed: %v%s", err, restoreHint(backupPath, dbPath)),
+			}
 		}
 		if finalResult != "ok" {
-			return fmt.Errorf("Post-VACUUM integrity check failed: %s%s", finalResult, restoreHint(backupPath, dbPath))
+			return &RunError{
+				Kind:    ErrIntegrityFailed,
+				Path:    dbPath,
+				Message: fmt.Sprintf("Post-VACUUM integrity check failed: %s%s", finalResult, restoreHint(backupPath, dbPath)),
+			}
 		}
 		r.ok("Integrity check passed")
 		return nil
 	})
 	if err != nil {
-		r.fail(err.Error())
-		return 1
+		var runErr *RunError
+		if errors.As(err, &runErr) {
+			return runErr
+		}
+		return &RunError{
+			Kind:    ErrVacuumFailed,
+			Path:    dbPath,
+			Err:     err,
+			Message: err.Error(),
+		}
 	}
 
 	// 7. Report results.
 	fi, err := os.Stat(dbPath)
 	if err != nil {
-		r.fail(fmt.Sprintf("Failed to read database size: %v", err))
-		return 1
+		return &RunError{
+			Kind:    ErrDatabaseRead,
+			Path:    dbPath,
+			Err:     err,
+			Message: fmt.Sprintf("Failed to read database size: %v", err),
+		}
 	}
 	afterSize := fi.Size()
 	r.renderVacuumResults(before.FileSize, afterSize, backupPath, time.Since(start))
-	return 0
+	return nil
 }
 
 // recheckBeforeVacuum repeats the OpenCode process and open-handle checks
 // immediately before VACUUM so a process that started during backup/checkpoint
 // still cancels the operation. It fails closed on any checker error/unavailable
 // result and reports any backup already created before the abort.
-func (r *Runner) recheckBeforeVacuum(ctx context.Context, dbPath string, opts vacuumOptions, backupPath string) bool {
+func (r *Runner) recheckBeforeVacuum(ctx context.Context, dbPath string, opts vacuumOptions, backupPath string) error {
 	unchangedNote := "\n  VACUUM was not started and the database was not modified."
 	if backupPath != "" {
 		unchangedNote += fmt.Sprintf("\n  Backup already created: %s", backupPath)
@@ -453,48 +589,75 @@ func (r *Runner) recheckBeforeVacuum(ctx context.Context, dbPath string, opts va
 	r.info("Running final safety recheck before VACUUM …")
 
 	if r.OpenCodeChecker == nil {
-		r.fail("Safety recheck failed before VACUUM: process check unavailable." +
-			unchangedNote +
-			"\n  This check cannot be skipped with --force or --skip-fuser.")
-		return false
+		return &RunError{
+			Kind: ErrCheckUnavailable,
+			Tool: "pgrep",
+			Path: dbPath,
+			Message: "Safety recheck failed before VACUUM: process check unavailable." +
+				unchangedNote +
+				"\n  This check cannot be skipped with --force or --skip-fuser.",
+		}
 	}
 	openCodePIDs, err := r.OpenCodeChecker.Check(ctx)
 	if err != nil {
-		r.fail(fmt.Sprintf(
-			"Safety recheck failed before VACUUM: could not verify whether OpenCode is running: %v%s\n"+
-				"  This check cannot be skipped with --force or --skip-fuser.",
-			err, unchangedNote,
-		))
-		return false
+		return &RunError{
+			Kind: ErrCheckUnavailable,
+			Tool: "pgrep",
+			Path: dbPath,
+			Err:  err,
+			Message: fmt.Sprintf(
+				"Safety recheck failed before VACUUM: could not verify whether OpenCode is running: %v%s\n"+
+					"  This check cannot be skipped with --force or --skip-fuser.",
+				err, unchangedNote,
+			),
+		}
 	}
 	if openCodePIDs == nil {
-		r.fail("Safety recheck failed before VACUUM: could not verify whether OpenCode is running (process check unavailable)." +
-			unchangedNote +
-			"\n  This check cannot be skipped with --force or --skip-fuser.")
-		return false
+		return &RunError{
+			Kind: ErrCheckUnavailable,
+			Tool: "pgrep",
+			Path: dbPath,
+			Message: "Safety recheck failed before VACUUM: could not verify whether OpenCode is running (process check unavailable)." +
+				unchangedNote +
+				"\n  This check cannot be skipped with --force or --skip-fuser.",
+		}
 	}
 	if len(openCodePIDs) > 0 {
-		r.fail(fmt.Sprintf(
-			"Warning: OpenCode is running (PID(s): %s) was detected during final safety recheck before VACUUM.%s\n"+
-				"  Close OpenCode completely, then re-run 'oclean vacuum'. "+
-				"This check cannot be skipped with --force or --skip-fuser.",
-			strings.Join(openCodePIDs, ", "), unchangedNote,
-		))
-		return false
+		return &RunError{
+			Kind: ErrOpenCodeRunning,
+			Path: dbPath,
+			PIDs: openCodePIDs,
+			Message: fmt.Sprintf(
+				"Warning: OpenCode is running (PID(s): %s) was detected during final safety recheck before VACUUM.%s\n"+
+					"  Close OpenCode completely, then re-run 'oclean vacuum'. "+
+					"This check cannot be skipped with --force or --skip-fuser.",
+				strings.Join(openCodePIDs, ", "), unchangedNote,
+			),
+		}
 	}
 
 	if r.ProcessChecker == nil {
-		r.fail("Safety recheck failed before VACUUM: open-handle check unavailable." + unchangedNote)
-		return false
+		return &RunError{
+			Kind: ErrCheckUnavailable,
+			Tool: "fuser",
+			Path: dbPath,
+			Message: "Safety recheck failed before VACUUM: open-handle check unavailable." +
+				unchangedNote,
+		}
 	}
 	pids, err := r.ProcessChecker.Check(ctx, dbPath)
 	if err != nil {
-		r.fail(fmt.Sprintf(
-			"Safety recheck failed before VACUUM: could not verify whether the database is in use: %v%s\n"+
-				"  Re-run with --skip-fuser only if you are certain OpenCode is not running.",
-			err, unchangedNote,
-		))
-		return false
+		return &RunError{
+			Kind: ErrCheckUnavailable,
+			Tool: "fuser",
+			Path: dbPath,
+			Err:  err,
+			Message: fmt.Sprintf(
+				"Safety recheck failed before VACUUM: could not verify whether the database is in use: %v%s\n"+
+					"  Re-run with --skip-fuser only if you are certain OpenCode is not running.",
+				err, unchangedNote,
+			),
+		}
 	}
 	switch {
 	case pids == nil:
@@ -504,23 +667,31 @@ func (r *Runner) recheckBeforeVacuum(ctx context.Context, dbPath string, opts va
 					"Proceeding because --skip-fuser was given.",
 			))
 		} else {
-			r.fail("Safety recheck failed before VACUUM: could not verify whether the database is in use.\n" +
-				"  fuser is not installed. Install it, or re-run with:\n" +
-				"    oclean vacuum --skip-fuser\n" +
-				"  (only if you are certain OpenCode is not running)" + unchangedNote)
-			return false
+			return &RunError{
+				Kind: ErrCheckUnavailable,
+				Tool: "fuser",
+				Path: dbPath,
+				Message: "Safety recheck failed before VACUUM: could not verify whether the database is in use.\n" +
+					"  fuser is not installed. Install it, or re-run with:\n" +
+					"    oclean vacuum --skip-fuser\n" +
+					"  (only if you are certain OpenCode is not running)" + unchangedNote,
+			}
 		}
 	case len(pids) > 0:
-		r.fail(fmt.Sprintf(
-			"Database is in use by PID(s): %s was detected during final safety recheck before VACUUM.%s\n"+
-				"  Quit OpenCode completely, then re-run.",
-			strings.Join(pids, ", "), unchangedNote,
-		))
-		return false
+		return &RunError{
+			Kind: ErrDatabaseBusy,
+			Path: dbPath,
+			PIDs: pids,
+			Message: fmt.Sprintf(
+				"Database is in use by PID(s): %s was detected during final safety recheck before VACUUM.%s\n"+
+					"  Quit OpenCode completely, then re-run.",
+				strings.Join(pids, ", "), unchangedNote,
+			),
+		}
 	}
 
 	r.ok("Final safety recheck passed")
-	return true
+	return nil
 }
 
 func (r *Runner) renderVacuumResults(beforeSize, afterSize int64, backupPath string, elapsed time.Duration) {

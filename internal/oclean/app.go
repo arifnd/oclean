@@ -70,6 +70,20 @@ func DefaultDBPath() string {
 	return filepath.Join(home, ".local", "share", "opencode", "opencode.db")
 }
 
+const (
+	exitSuccess = 0
+	exitFailure = 1
+	exitUsage   = 2
+)
+
+// exitCodeForError is the single command exit-code mapping point.
+func exitCodeForError(err error) int {
+	if err == nil {
+		return exitSuccess
+	}
+	return exitFailure
+}
+
 // Main runs oclean with the given arguments and streams. It returns the
 // process exit code.
 func Main(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) int {
@@ -129,7 +143,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 			rootHelp = true
 		case strings.HasPrefix(arg, "-"):
 			fmt.Fprintf(r.Err, "oclean: unknown option %q\nRun 'oclean --help' for usage.\n", arg)
-			return 2
+			return exitUsage
 		default:
 			command = arg
 			rest = args[i+1:]
@@ -139,11 +153,11 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 
 	if rootHelp {
 		r.printRootHelp()
-		return 0
+		return exitSuccess
 	}
 	if command == "" {
 		r.printRootHelp()
-		return 1
+		return exitFailure
 	}
 
 	switch command {
@@ -152,17 +166,24 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		if done {
 			return code
 		}
-		return r.runAnalyze(ctx, opts)
+		return r.reportCommandResult(r.runAnalyze(ctx, opts))
 	case "vacuum":
 		opts, code, done := r.parseVacuum(rest, noColor)
 		if done {
 			return code
 		}
-		return r.runVacuum(ctx, opts)
+		return r.reportCommandResult(r.runVacuum(ctx, opts))
 	default:
 		fmt.Fprintf(r.Err, "oclean: unknown command %q\nRun 'oclean --help' for usage.\n", command)
-		return 2
+		return exitUsage
 	}
+}
+
+func (r *Runner) reportCommandResult(err error) int {
+	if err != nil {
+		r.fail(err.Error())
+	}
+	return exitCodeForError(err)
 }
 
 func (r *Runner) parseAnalyze(args []string, rootNoColor bool) (analyzeOptions, int, bool) {
@@ -179,19 +200,19 @@ func (r *Runner) parseAnalyze(args []string, rootNoColor bool) (analyzeOptions, 
 
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintf(r.Err, "oclean analyze: %v\nRun 'oclean analyze --help' for usage.\n", err)
-		return opts, 2, true
+		return opts, exitUsage, true
 	}
 	if help {
 		r.Color = r.Color && !rootNoColor && !noColor
 		r.printAnalyzeHelp()
-		return opts, 0, true
+		return opts, exitSuccess, true
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(r.Err, "oclean analyze: unexpected argument %q\nRun 'oclean analyze --help' for usage.\n", fs.Arg(0))
-		return opts, 2, true
+		return opts, exitUsage, true
 	}
 	r.Color = r.Color && !rootNoColor && !noColor
-	return opts, 0, false
+	return opts, exitSuccess, false
 }
 
 func (r *Runner) parseVacuum(args []string, rootNoColor bool) (vacuumOptions, int, bool) {
@@ -212,19 +233,19 @@ func (r *Runner) parseVacuum(args []string, rootNoColor bool) (vacuumOptions, in
 
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintf(r.Err, "oclean vacuum: %v\nRun 'oclean vacuum --help' for usage.\n", err)
-		return opts, 2, true
+		return opts, exitUsage, true
 	}
 	if help {
 		r.Color = r.Color && !rootNoColor && !noColor
 		r.printVacuumHelp()
-		return opts, 0, true
+		return opts, exitSuccess, true
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(r.Err, "oclean vacuum: unexpected argument %q\nRun 'oclean vacuum --help' for usage.\n", fs.Arg(0))
-		return opts, 2, true
+		return opts, exitUsage, true
 	}
 	r.Color = r.Color && !rootNoColor && !noColor
-	return opts, 0, false
+	return opts, exitSuccess, false
 }
 
 func (r *Runner) printRootHelp() {

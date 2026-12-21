@@ -8,26 +8,38 @@ import (
 	"time"
 )
 
-func (r *Runner) runAnalyze(ctx context.Context, opts analyzeOptions) int {
+func (r *Runner) runAnalyze(ctx context.Context, opts analyzeOptions) error {
 	start := time.Now()
 	dbPath := r.effectivePath(opts.path)
 	if _, err := os.Stat(dbPath); err != nil {
 		if os.IsNotExist(err) {
-			r.fail(fmt.Sprintf("Database not found: %s", dbPath))
-		} else {
-			r.fail(fmt.Sprintf("Cannot access database %s: %v", dbPath, err))
+			return &RunError{
+				Kind:    ErrDatabaseNotFound,
+				Path:    dbPath,
+				Err:     err,
+				Message: fmt.Sprintf("Database not found: %s", dbPath),
+			}
 		}
-		return 1
+		return &RunError{
+			Kind:    ErrDatabaseAccess,
+			Path:    dbPath,
+			Err:     err,
+			Message: fmt.Sprintf("Cannot access database %s: %v", dbPath, err),
+		}
 	}
 
 	stats, err := CollectStats(ctx, dbPath, r.Err)
 	if err != nil {
-		r.fail(fmt.Sprintf("Failed to read database: %v", err))
-		return 1
+		return &RunError{
+			Kind:    ErrDatabaseRead,
+			Path:    dbPath,
+			Err:     err,
+			Message: fmt.Sprintf("Failed to read database: %v", err),
+		}
 	}
 
 	r.renderReport(stats, time.Since(start))
-	return 0
+	return nil
 }
 
 func (r *Runner) renderReport(s *Stats, elapsed time.Duration) {

@@ -92,9 +92,50 @@ func TestIsTerminal(t *testing.T) {
 			t.Fatalf("open %s: %v", os.DevNull, err)
 		}
 		defer devNull.Close()
-		if !isTerminal(devNull) {
-			t.Error("isTerminal(char device) = false, want true")
+		if isTerminal(devNull) {
+			t.Error("isTerminal(/dev/null) = true, want false")
 		}
+	}
+}
+
+func TestNonTTYOutputHasNoANSI(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
+	db := openTestDB(t, path)
+	makeCurrentFixture(t, db)
+	_ = db.Close()
+
+	checkOutput := func(t *testing.T, name string, args []string, codeWant int) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		code := Main(context.Background(), args, strings.NewReader(""), &out, &errOut)
+		if code != codeWant {
+			t.Fatalf("%s exit code = %d, want %d (stderr %q)", name, code, codeWant, errOut.String())
+		}
+		if strings.Contains(out.String(), "\033[") || strings.Contains(errOut.String(), "\033[") {
+			t.Errorf("%s non-TTY output contains ANSI escapes: out=%q err=%q", name, out.String(), errOut.String())
+		}
+	}
+
+	checkOutput(t, "root help", []string{"--help"}, 0)
+	checkOutput(t, "analyze help", []string{"analyze", "--help"}, 0)
+	checkOutput(t, "vacuum help", []string{"vacuum", "--help"}, 0)
+	checkOutput(t, "analyze", []string{"analyze", "--path", path}, 0)
+
+	var out, errOut bytes.Buffer
+	r := &Runner{
+		Out:             &out,
+		Err:             &errOut,
+		In:              strings.NewReader("n\n"),
+		Color:           isTerminal(&out),
+		ProcessChecker:  &stubChecker{pids: []string{}},
+		OpenCodeChecker: OpenCodeProcessCheckerFunc(noOpenCodeRunning),
+	}
+	if code := r.Run(context.Background(), []string{"vacuum", "--path", path}); code != 0 {
+		t.Fatalf("vacuum cancel exit code = %d, want 0 (stderr %q)", code, errOut.String())
+	}
+	if strings.Contains(out.String(), "\033[") || strings.Contains(errOut.String(), "\033[") {
+		t.Errorf("vacuum non-TTY output contains ANSI escapes: out=%q err=%q", out.String(), errOut.String())
 	}
 }
 

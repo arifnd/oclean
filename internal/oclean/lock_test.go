@@ -323,12 +323,12 @@ func TestVacuumLockIntegration(t *testing.T) {
 			ProcessChecker:  &stubChecker{pids: []string{}},
 			OpenCodeChecker: OpenCodeProcessCheckerFunc(noOpenCodeRunning),
 		}
-		code := r.runVacuum(context.Background(), vacuumOptions{path: dbPath, force: true})
-		if code != 1 {
-			t.Fatalf("exit code = %d, want 1", code)
+		err := r.runVacuum(context.Background(), vacuumOptions{path: dbPath, force: true})
+		if !errors.Is(err, ErrLockFailed) {
+			t.Fatalf("error = %v, want ErrLockFailed", err)
 		}
-		if !strings.Contains(errOut.String(), "lock manager unavailable") {
-			t.Errorf("stderr = %q, want lock manager unavailable message", errOut.String())
+		if err == nil || !strings.Contains(err.Error(), "lock manager unavailable") {
+			t.Errorf("error = %v, want lock manager unavailable message", err)
 		}
 		if names := readDirNames(t, dir); len(names) != 1 || names[0] != "test.db" {
 			t.Errorf("directory contents = %v, want only test.db", names)

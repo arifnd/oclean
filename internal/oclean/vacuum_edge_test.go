@@ -5,10 +5,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -524,4 +526,223 @@ func TestWithRWConnErrors(t *testing.T) {
 	if !errors.Is(err, sentinel) {
 		t.Errorf("withRWConn callback error = %v, want sentinel", err)
 	}
+}
+
+func TestTypedErrorSentinelsAndExitMapping(t *testing.T) {
+	sentinels := []struct {
+		name string
+		kind error
+	}{
+		{"opencode running", ErrOpenCodeRunning},
+		{"database busy", ErrDatabaseBusy},
+		{"check unavailable", ErrCheckUnavailable},
+		{"integrity failed", ErrIntegrityFailed},
+		{"backup failed", ErrBackupFailed},
+		{"disk space", ErrDiskSpace},
+		{"database not found", ErrDatabaseNotFound},
+		{"database access", ErrDatabaseAccess},
+		{"database read", ErrDatabaseRead},
+		{"checkpoint failed", ErrCheckpointFailed},
+		{"vacuum failed", ErrVacuumFailed},
+		{"lock failed", ErrLockFailed},
+	}
+	for _, tt := range sentinels {
+		t.Run(tt.name, func(t *testing.T) {
+			err := &RunError{Kind: tt.kind, Message: "boom"}
+			if !errors.Is(err, tt.kind) {
+				t.Errorf("errors.Is(%v, %v) = false, want true", err, tt.kind)
+			}
+			var runErr *RunError
+			if !errors.As(err, &runErr) || runErr != err {
+				t.Errorf("errors.As failed to recover *RunError")
+			}
+			if got := exitCodeForError(err); got != exitFailure {
+				t.Errorf("exitCodeForError = %d, want %d", got, exitFailure)
+			}
+		})
+	}
+
+	cause := errors.New("sqlite I/O error")
+	err := &RunError{Kind: ErrDatabaseRead, Err: fmt.Errorf("read rows: %w", cause)}
+	if !errors.Is(err, cause) {
+		t.Errorf("wrapped underlying error is not reachable via errors.Is")
+	}
+	if exitCodeForError(nil) != exitSuccess {
+		t.Errorf("exitCodeForError(nil) != %d", exitSuccess)
+	}
+}
+
+func TestTypedVacuumFailuresPreserveMessagesAndExitCodes(t *testing.T) {
+	legacyDB := func(t *testing.T) (dir, path string) {
+		t.Helper()
+		dir = t.TempDir()
+		path = filepath.Join(dir, "test.db")
+		db := openTestDB(t, path)
+		makeLegacyFixture(t, db)
+		_ = db.Close()
+		return dir, path
+	}
+
+	assertTypedExit := func(t *testing.T, run func() int, err error, kind error, errOut *bytes.Buffer) {
+		t.Helper()
+		if !errors.Is(err, kind) {
+			t.Fatalf("error = %v, want errors.Is(%v)", err, kind)
+		}
+		var runErr *RunError
+		if !errors.As(err, &runErr) {
+			t.Fatalf("error %T does not wrap *RunError", err)
+		}
+		if code := exitCodeForError(err); code != exitFailure {
+			t.Errorf("mapped exit code = %d, want %d", code, exitFailure)
+		}
+		if code := run(); code != exitFailure {
+			t.Errorf("Run exit code = %d, want %d", code, exitFailure)
+		}
+		if errOut != nil && errOut.Len() == 0 {
+			t.Errorf("stderr is empty, want preserved failure message")
+		}
+	}
+
+	t.Run("opencode running", func(t *testing.T) {
+		_, path := legacyDB(t)
+		r, _, errOut := newTestRunner("", &stubChecker{pids: []string{}})
+		r.ensureDefaults()
+		r.OpenCodeChecker = OpenCodeProcessCheckerFunc(func(context.Context) ([]string, error) {
+			return []string{"4242", "99"}, nil
+		})
+		err := r.runVacuum(context.Background(), vacuumOptions{path: path, force: true})
+		assertTypedExit(t, func() int {
+			return r.Run(context.Background(), []string{"vacuum", "--path", path, "--force"})
+		}, err, ErrOpenCodeRunning, errOut)
+		var runErr *RunError
+		errors.As(err, &runErr)
+		if runErr.Path != path || strings.Join(runErr.PIDs, ",") != "4242,99" {
+			t.Errorf("RunError context = %+v, want path and PIDs", runErr)
+		}
+		if !strings.Contains(errOut.String(), "OpenCode is running") {
+			t.Errorf("stderr = %q, want existing running message", errOut.String())
+		}
+	})
+
+	t.Run("database busy", func(t *testing.T) {
+		_, path := legacyDB(t)
+		r, _, errOut := newTestRunner("", &stubChecker{pids: []string{"12", "34"}})
+		r.ensureDefaults()
+		err := r.runVacuum(context.Background(), vacuumOptions{path: path, force: true})
+		assertTypedExit(t, func() int {
+			return r.Run(context.Background(), []string{"vacuum", "--path", path, "--force"})
+		}, err, ErrDatabaseBusy, errOut)
+		var runErr *RunError
+		errors.As(err, &runErr)
+		if runErr.Path != path || strings.Join(runErr.PIDs, ",") != "12,34" {
+			t.Errorf("RunError context = %+v, want path and PIDs", runErr)
+		}
+		if !strings.Contains(errOut.String(), "Database is in use by PID(s): 12, 34.") {
+			t.Errorf("stderr = %q, want busy message", errOut.String())
+		}
+	})
+
+	t.Run("process check unavailable wraps checker error", func(t *testing.T) {
+		_, path := legacyDB(t)
+		cause := errors.New("pgrep exploded")
+		r, _, errOut := newTestRunner("", &stubChecker{pids: []string{}})
+		r.ensureDefaults()
+		r.OpenCodeChecker = OpenCodeProcessCheckerFunc(func(context.Context) ([]string, error) {
+			return nil, cause
+		})
+		err := r.runVacuum(context.Background(), vacuumOptions{path: path, force: true})
+		assertTypedExit(t, func() int {
+			return r.Run(context.Background(), []string{"vacuum", "--path", path, "--force"})
+		}, err, ErrCheckUnavailable, errOut)
+		var runErr *RunError
+		errors.As(err, &runErr)
+		if runErr.Tool != "pgrep" || !errors.Is(err, cause) {
+			t.Errorf("RunError = %+v, errors.Is(cause)=%v, want pgrep tool and wrapped cause", runErr, errors.Is(err, cause))
+		}
+		if !strings.Contains(errOut.String(), "pgrep exploded") {
+			t.Errorf("stderr = %q, want wrapped cause message", errOut.String())
+		}
+	})
+
+	t.Run("backup failure wraps underlying OS error", func(t *testing.T) {
+		_, path := legacyDB(t)
+		backupPath := path + ".backup.2026-07-22T123045"
+		if err := os.Mkdir(backupPath, 0o755); err != nil {
+			t.Fatalf("mkdir at backup path: %v", err)
+		}
+		r, _, errOut := newTestRunner("", &stubChecker{pids: []string{}})
+		r.ensureDefaults()
+		err := r.runVacuum(context.Background(), vacuumOptions{path: path, force: true})
+		assertTypedExit(t, func() int {
+			return r.Run(context.Background(), []string{"vacuum", "--path", path, "--force"})
+		}, err, ErrBackupFailed, errOut)
+		var runErr *RunError
+		errors.As(err, &runErr)
+		var pathErr *os.PathError
+		if runErr.Path != backupPath || !errors.As(err, &pathErr) {
+			t.Errorf("RunError = %+v, underlying PathError reachable=%v, want backup path and wrapped OS error", runErr, errors.As(err, &pathErr))
+		}
+		if !strings.Contains(errOut.String(), "Failed to create backup") {
+			t.Errorf("stderr = %q, want backup failure message", errOut.String())
+		}
+	})
+
+	t.Run("missing database preserves os.ErrNotExist", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "missing.db")
+		r, _, errOut := newTestRunner("", &stubChecker{pids: []string{}})
+		r.ensureDefaults()
+		err := r.runVacuum(context.Background(), vacuumOptions{path: missing, force: true})
+		assertTypedExit(t, func() int {
+			return r.Run(context.Background(), []string{"vacuum", "--path", missing, "--force"})
+		}, err, ErrDatabaseNotFound, errOut)
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("error = %v, want errors.Is(os.ErrNotExist)", err)
+		}
+		if !strings.Contains(errOut.String(), "Database not found") {
+			t.Errorf("stderr = %q, want missing database message", errOut.String())
+		}
+	})
+
+	t.Run("disk full is classified under backup failure", func(t *testing.T) {
+		inner := diskFullError("/tmp/test.db.backup.x", &os.PathError{Op: "write", Path: "/tmp/test.db.backup.x", Err: syscall.ENOSPC})
+		if !errors.Is(inner, ErrDiskSpace) || !errors.Is(inner, syscall.ENOSPC) {
+			t.Fatalf("diskFullError = %v, want ErrDiskSpace wrapping ENOSPC", inner)
+		}
+		outer := &RunError{Kind: ErrBackupFailed, Err: inner, Message: "Failed to create backup"}
+		if !errors.Is(outer, ErrBackupFailed) || !errors.Is(outer, ErrDiskSpace) {
+			t.Errorf("outer backup error = %v, want both ErrBackupFailed and ErrDiskSpace", outer)
+		}
+	})
+
+	t.Run("analyze missing database uses typed error", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "missing.db")
+		r, _, errOut := newTestRunner("", &stubChecker{pids: []string{}})
+		r.ensureDefaults()
+		err := r.runAnalyze(context.Background(), analyzeOptions{path: missing})
+		assertTypedExit(t, func() int {
+			return r.Run(context.Background(), []string{"analyze", "--path", missing})
+		}, err, ErrDatabaseNotFound, errOut)
+	})
+
+	t.Run("corrupt database is typed", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "corrupt.db")
+		if err := os.WriteFile(path, []byte("not a sqlite database"), 0o600); err != nil {
+			t.Fatalf("write corrupt file: %v", err)
+		}
+		r, _, errOut := newTestRunner("", &stubChecker{pids: []string{}})
+		r.ensureDefaults()
+		err := r.runVacuum(context.Background(), vacuumOptions{path: path, force: true})
+		if !errors.Is(err, ErrDatabaseRead) && !errors.Is(err, ErrCheckpointFailed) && !errors.Is(err, ErrIntegrityFailed) {
+			t.Fatalf("corrupt db error = %v, want typed read/checkpoint/integrity failure", err)
+		}
+		if code := exitCodeForError(err); code != exitFailure {
+			t.Errorf("mapped exit code = %d, want %d", code, exitFailure)
+		}
+		if code := r.Run(context.Background(), []string{"vacuum", "--path", path, "--force"}); code != exitFailure {
+			t.Errorf("Run exit code = %d, want %d", code, exitFailure)
+		}
+		if errOut.Len() == 0 {
+			t.Errorf("stderr is empty, want preserved failure message")
+		}
+	})
 }
