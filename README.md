@@ -230,8 +230,17 @@ Or with the Makefile:
 make build
 make test
 make vet
-make cover   # writes coverage.out and prints per-function coverage
+make cover       # writes coverage.out, prints coverage, fails below 85%
+make ci-local    # formatting, vet, race/shuffled tests, coverage, build smoke
+make security    # govulncheck + gosec (downloads pinned tool versions)
+make staticcheck # staticcheck (downloads pinned tool version)
 ```
+
+CI runs the same checks in `.github/workflows/ci.yml`: formatting, vet,
+race/shuffled tests, the 85% coverage gate for `internal/oclean`,
+`govulncheck`, `gosec`, `staticcheck`, a build, and safe `--help` smoke tests.
+Tests are hermetic and use only temporary synthetic databases; CI never
+touches a real OpenCode database or real process checks.
 
 Layout:
 

@@ -71,7 +71,7 @@ func (c FuserChecker) Check(ctx context.Context, dbPath string) ([]string, error
 	timeoutCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(timeoutCtx, executable, dbPath)
+	cmd := exec.CommandContext(timeoutCtx, executable, dbPath) // #nosec G204 -- executable is resolved from fixed trusted system directories or injected by tests.
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = io.Discard
@@ -132,7 +132,7 @@ func (c PgrepOpenCodeChecker) Check(ctx context.Context) ([]string, error) {
 	timeoutCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(timeoutCtx, executable, "-i", "-x", "opencode")
+	cmd := exec.CommandContext(timeoutCtx, executable, "-i", "-x", "opencode") // #nosec G204 -- executable is resolved from fixed trusted system directories or injected by tests.
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -685,7 +685,7 @@ func vacuumWithProgress(ctx context.Context, conn *sql.Conn, dbPath string, out 
 }
 
 func copyFile(src, dst string) error {
-	in, err := os.Open(src)
+	in, err := os.Open(src) // #nosec G304 -- src is the CLI-selected database path.
 	if err != nil {
 		return err
 	}
@@ -696,7 +696,7 @@ func copyFile(src, dst string) error {
 		return err
 	}
 
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fi.Mode().Perm())
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fi.Mode().Perm()) // #nosec G304 -- dst is the sibling backup path derived from the CLI-selected database path.
 	if err != nil {
 		return err
 	}

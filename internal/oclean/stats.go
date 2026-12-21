@@ -205,7 +205,7 @@ func CollectStats(ctx context.Context, dbPath string, warn io.Writer) (*Stats, e
 		}
 
 		if payloadSet[key] {
-			query := fmt.Sprintf(
+			query := fmt.Sprintf( // #nosec G201 -- identifiers come from the fixed internal schema allowlist, not user input.
 				`SELECT COUNT(*), COALESCE(SUM(size), 0), COALESCE(MAX(size), 0)
 				 FROM (SELECT %s AS size FROM %s)`,
 				dataSizeExpr, table,
@@ -261,7 +261,7 @@ func CollectStats(ctx context.Context, dbPath string, warn io.Writer) (*Stats, e
 	stats.SessionNewest = "?"
 	rangeQuery := fmt.Sprintf(`SELECT datetime(MIN(time_created)/1000, 'unixepoch') AS oldest,
 	       datetime(MAX(time_created)/1000, 'unixepoch') AS newest
-	FROM %s WHERE time_created IS NOT NULL`, history.Session)
+	FROM %s WHERE time_created IS NOT NULL`, history.Session) // #nosec G201 -- identifiers come from the fixed internal schema allowlist, not user input.
 	var oldest, newest sql.NullString
 	if err := conn.QueryRowContext(ctx, rangeQuery).Scan(&oldest, &newest); err == nil {
 		if oldest.Valid {
@@ -373,23 +373,24 @@ func collectLargestMessages(ctx context.Context, conn *sql.Conn, messageTable st
 		var name, typ string
 		var dflt sql.NullString
 		if err := colRows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
-			colRows.Close()
+			_ = colRows.Close()
 			return nil, err
 		}
 		columns[name] = true
 	}
 	if err := colRows.Err(); err != nil {
-		colRows.Close()
+		_ = colRows.Close()
 		return nil, err
 	}
-	colRows.Close()
+	_ = colRows.Close()
 
 	createdExpr := "CASE WHEN json_valid(data) THEN json_extract(data, '$.time.created') END"
 	if columns["time_created"] {
 		createdExpr = "time_created"
 	}
 
-	query := fmt.Sprintf(`SELECT id, session_id, %s AS size,
+	query := fmt.Sprintf( // #nosec G201 -- identifiers come from the fixed internal schema allowlist, not user input.
+		`SELECT id, session_id, %s AS size,
 	       datetime((%s)/1000, 'unixepoch') AS created
 	FROM %s
 	ORDER BY size DESC, id
