@@ -123,7 +123,7 @@ func TestVacuumStagedSwapPreservesFullSchemaAndRenamesOriginal(t *testing.T) {
 	if !bytes.Equal(backupBytes, originalBytes) {
 		t.Errorf("renamed backup bytes differ from original source bytes")
 	}
-	if backupInfo.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && backupInfo.Mode().Perm() != 0o600 {
 		t.Errorf("backup mode = %o, want capped 600", backupInfo.Mode().Perm())
 	}
 
@@ -134,7 +134,7 @@ func TestVacuumStagedSwapPreservesFullSchemaAndRenamesOriginal(t *testing.T) {
 	if mainInfo.Size() >= beforeStats.FileSize {
 		t.Errorf("vacuumed main size %d >= source size %d", mainInfo.Size(), beforeStats.FileSize)
 	}
-	if mainInfo.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && mainInfo.Mode().Perm() != 0o600 {
 		t.Errorf("vacuumed main mode = %o, want capped 600", mainInfo.Mode().Perm())
 	}
 	if mainInfo.Mode()&os.ModeSymlink != 0 {
@@ -688,7 +688,7 @@ func TestSwapRecoveryMarkerHelpers(t *testing.T) {
 		t.Fatalf("writeSwapMarker: %v", err)
 	}
 	fi, err := os.Lstat(markerPath)
-	if err != nil || fi.Mode().Perm() != 0o600 {
+	if err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) {
 		t.Errorf("marker mode = %v err=%v, want 0600", fi, err)
 	}
 	if err := writeSwapMarker(markerPath, marker); err == nil {
