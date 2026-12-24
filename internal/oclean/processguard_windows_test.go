@@ -24,7 +24,7 @@ func TestWindowsDummyOpenCodeProcessHelper(t *testing.T) {
 	if ready := os.Getenv("OCLEAN_WINDOWS_DUMMY_READY"); ready != "" {
 		_ = os.WriteFile(ready, []byte("ready"), 0o600)
 	}
-	select {}
+	time.Sleep(10 * time.Minute)
 }
 
 func copyExecutableForTest(t *testing.T, srcPath, dstPath string) {
@@ -96,13 +96,20 @@ func TestWindowsVacuumAbortsWhenOpenCodeProcessRunning(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 
-	pids, err := (PgrepOpenCodeChecker{}).Check(context.Background())
-	if err != nil {
-		t.Fatalf("native Windows OpenCode checker: %v", err)
-	}
 	wantPID := strconv.Itoa(cmd.Process.Pid)
-	if !slices.Contains(pids, wantPID) {
-		t.Fatalf("native checker pids = %v, want dummy pid %s", pids, wantPID)
+	var pids []string
+	for {
+		pids, err = (PgrepOpenCodeChecker{}).Check(context.Background())
+		if err != nil {
+			t.Fatalf("native Windows OpenCode checker: %v", err)
+		}
+		if slices.Contains(pids, wantPID) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("native checker pids = %v, want dummy pid %s", pids, wantPID)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 
 	r, out, errOut := newTestRunner("", &stubChecker{pids: []string{}})
