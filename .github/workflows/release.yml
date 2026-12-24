@@ -18,15 +18,33 @@ permissions:
 jobs:
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     env:
       VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
       CGO_ENABLED: "0"
+      EXPECTED_MIN_MACOS: "13.0"
     strategy:
       fail-fast: false
       matrix:
-        goos: [linux, darwin, windows]
-        goarch: [amd64, arm64]
+        include:
+          - goos: linux
+            goarch: amd64
+            runner: ubuntu-latest
+          - goos: linux
+            goarch: arm64
+            runner: ubuntu-latest
+          - goos: windows
+            goarch: amd64
+            runner: ubuntu-latest
+          - goos: windows
+            goarch: arm64
+            runner: ubuntu-latest
+          - goos: darwin
+            goarch: amd64
+            runner: macos-15-intel
+          - goos: darwin
+            goarch: arm64
+            runner: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -57,12 +75,12 @@ jobs:
           mkdir -p "dist/${stage}"
           go build -trimpath -ldflags "-s -w -X oclean/internal/oclean.Version=${VERSION}" -o "dist/${stage}/${bin}" ./cmd/oclean
           cp LICENSE README.md "dist/${stage}/"
-          find "dist/${stage}" -exec touch -t 202001010000 {} +
           if [ "$GOOS" = "windows" ]; then
+            find "dist/${stage}" -exec touch -t 202001010000 {} +
             (cd dist && zip -X -qr "${stage}.zip" "${stage}")
             echo "ARCHIVE=dist/${stage}.zip" >> "$GITHUB_ENV"
           else
-            tar --sort=name --mtime='UTC 2020-01-01' --owner=0 --group=0 --numeric-owner -C dist -cf - "${stage}" | gzip -n > "dist/${stage}.tar.gz"
+            ./scripts/package-release.sh "dist/${stage}" "dist/${stage}.tar.gz"
             echo "ARCHIVE=dist/${stage}.tar.gz" >> "$GITHUB_ENV"
           fi
       - name: Smoke test native Linux binary
@@ -70,6 +88,95 @@ jobs:
         run: |
           set -euo pipefail
           binary="dist/oclean_${VERSION}_linux_amd64/oclean"
+          got="$("$binary" --version)"
+          if [ "$got" != "oclean ${VERSION}" ]; then
+            echo "::error::version mismatch: got '$got', want 'oclean ${VERSION}'" >&2
+            exit 1
+          fi
+          "$binary" --help >/dev/null
+          "$binary" analyze --help >/dev/null
+          "$binary" vacuum --help >/dev/null
+          echo "$got"
+      - name: Smoke test native macOS archive
+        if: matrix.goos == 'darwin'
+        env:
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          stage="oclean_${VERSION}_darwin_${GOARCH}"
+          archive="dist/${stage}.tar.gz"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          tar -xzf "$archive" -C "$tmp"
+
+          entries="$(tar -tzf "$archive" | cut -d/ -f1 | sort -u)"
+          if [ "$entries" != "$stage" ]; then
+            echo "::error::unexpected archive entries: $entries" >&2
+            exit 1
+          fi
+
+          test_root="$tmp/$stage"
+          binary="$test_root/oclean"
+          for required in "$binary" "$test_root/LICENSE" "$test_root/README.md"; do
+            if [ ! -f "$required" ]; then
+              echo "::error::missing archive file: $required" >&2
+              exit 1
+            fi
+          done
+
+          if [ ! -x "$binary" ]; then
+            echo "::error::extracted binary is not executable" >&2
+            exit 1
+          fi
+          mode="$(stat -f '%Lp' "$binary")"
+          if [ "$mode" != "755" ]; then
+            echo "::error::extracted binary mode is $mode, want 755" >&2
+            exit 1
+          fi
+
+          for file in "$binary" "$test_root/LICENSE" "$test_root/README.md"; do
+            mtime="$(TZ=UTC stat -f '%Sm' -t '%Y-%m-%d' "$file")"
+            if [ "$mtime" != "2020-01-01" ]; then
+              echo "::error::unexpected archive timestamp for $file: $mtime" >&2
+              exit 1
+            fi
+          done
+
+          arch_info="$(lipo -info "$binary")"
+          echo "$arch_info"
+          case "$GOARCH" in
+            amd64) expected_arch="x86_64" ;;
+            arm64) expected_arch="arm64" ;;
+          esac
+          case "$arch_info" in
+            *" $expected_arch"*) ;;
+            *)
+              echo "::error::expected architecture $expected_arch in '$arch_info'" >&2
+              exit 1
+              ;;
+          esac
+
+          minos="$(vtool -show-build "$binary" | awk '$1 == "minos" {print $2}' | sort -u)"
+          echo "Minimum macOS version: $minos"
+          if [ "$minos" != "$EXPECTED_MIN_MACOS" ]; then
+            echo "::error::minimum macOS version is '$minos', want '$EXPECTED_MIN_MACOS'" >&2
+            exit 1
+          fi
+
+          host_arch="$(uname -m)"
+          case "$host_arch" in
+            x86_64) host_goarch="amd64" ;;
+            arm64) host_goarch="arm64" ;;
+            *)
+              echo "::error::unsupported macOS runner architecture: $host_arch" >&2
+              exit 1
+              ;;
+          esac
+          if [ "$host_goarch" != "$GOARCH" ]; then
+            echo "::error::macOS runner architecture $host_arch does not match target $GOARCH" >&2
+            exit 1
+          fi
+
           got="$("$binary" --version)"
           if [ "$got" != "oclean ${VERSION}" ]; then
             echo "::error::version mismatch: got '$got', want 'oclean ${VERSION}'" >&2
