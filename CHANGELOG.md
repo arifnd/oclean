@@ -5,6 +5,18 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- One-command, checksum-verified `scripts/install.sh` installer for macOS and Linux with architecture detection, no-sudo default install, PATH guidance, and macOS quarantine cleanup.
+- Universal macOS release archive (`oclean_<version>_darwin_universal.tar.gz`) built and smoke-tested on native Intel and Apple Silicon runners, with minimum macOS 13.0, lipo, ad-hoc signature, archive mode, and timestamp checks.
+- Native Windows vacuum safety guards using Toolhelp process snapshots and Restart Manager open-handle detection.
+- CI jobs for Windows tests, on-demand Intel/Apple Silicon macOS tests, installer/shell checks, and security scans ignoring local agent skills.
+
+### Changed
+
+- Release artifacts now publish five archives: Linux amd64/arm64, Windows amd64/arm64, and one universal macOS archive instead of separate macOS per-architecture archives.
+- README macOS installation, Gatekeeper troubleshooting, architecture, and release verification documentation synchronized with the current workflow and staged vacuum design.
+
 ## [0.1.0] - 2026-12-21
 
 Initial release.
