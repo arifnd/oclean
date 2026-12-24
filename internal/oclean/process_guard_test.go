@@ -27,6 +27,24 @@ func installFakePgrep(t *testing.T, script string) string {
 	return pgrepPath
 }
 
+func TestIsOpenCodeProcessName(t *testing.T) {
+	tests := map[string]bool{
+		"opencode":       true,
+		"OpenCode":       true,
+		"opencode.exe":   true,
+		"OPENCODE.EXE":   true,
+		"opencode-agent": false,
+		"my-opencode":    false,
+		"node":           false,
+		"":               false,
+	}
+	for name, want := range tests {
+		if got := isOpenCodeProcessName(name); got != want {
+			t.Errorf("isOpenCodeProcessName(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
 func TestVacuumAbortsWhenOpenCodeRunning(t *testing.T) {
 	flagCases := []struct {
 		name string

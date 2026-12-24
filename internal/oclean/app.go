@@ -370,8 +370,9 @@ Options:
                             this is irreversible.
   --force, -f               Skip the confirmation prompt. Does not bypass the
                             minimum-shrink threshold or any safety check.
-  --skip-fuser              Continue even if 'fuser' is not installed (does not
-                            bypass the running-OpenCode check).
+  --skip-fuser              Continue even if the open-handle tool is unavailable
+                            (Unix: fuser). Does not bypass the running-OpenCode
+                            check.
   --no-color                Disable colored output.
   -h, --help                Show this help.
 

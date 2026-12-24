@@ -19,6 +19,14 @@ import (
 // user-writable directory earlier on PATH cannot shadow these safety tools.
 var defaultTrustedToolDirs = []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"}
 
+// isOpenCodeProcessName reports whether a process image name matches OpenCode,
+// ignoring case and an optional .exe suffix.
+func isOpenCodeProcessName(name string) bool {
+	base := strings.TrimSpace(strings.ToLower(name))
+	base = strings.TrimSuffix(base, ".exe")
+	return base == "opencode"
+}
+
 // resolveTrustedExecutable finds name only inside dirs (or the default trusted
 // system directories when dirs is nil). It never consults PATH.
 func resolveTrustedExecutable(name string, dirs []string) (string, error) {
@@ -59,6 +67,9 @@ type FuserChecker struct {
 func (c FuserChecker) Check(ctx context.Context, dbPath string) ([]string, error) {
 	executable := c.Executable
 	if executable == "" {
+		if runtime.GOOS == "windows" {
+			return checkWindowsFileHolders(ctx, dbPath)
+		}
 		resolved, err := resolveTrustedExecutable("fuser", c.trustedDirs)
 		if err != nil {
 			return nil, nil
@@ -120,6 +131,9 @@ type PgrepOpenCodeChecker struct {
 func (c PgrepOpenCodeChecker) Check(ctx context.Context) ([]string, error) {
 	executable := c.Executable
 	if executable == "" {
+		if runtime.GOOS == "windows" {
+			return checkWindowsOpenCodeProcesses(ctx)
+		}
 		resolved, err := resolveTrustedExecutable("pgrep", c.trustedDirs)
 		if err != nil {
 			return nil, fmt.Errorf("pgrep is not available: %w", err)
