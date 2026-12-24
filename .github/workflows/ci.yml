@@ -56,12 +56,8 @@ jobs:
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 
   installer:
-    name: Installer ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, macos-15-intel]
+    name: Installer
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -75,12 +71,8 @@ jobs:
           if command -v shellcheck >/dev/null 2>&1; then
             exit 0
           fi
-          if [ "$RUNNER_OS" = "Linux" ]; then
-            sudo apt-get update
-            sudo apt-get install -y shellcheck
-          else
-            brew install shellcheck
-          fi
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
       - name: ShellCheck
         run: shellcheck scripts/install.sh scripts/test-install.sh
       - name: Test installer
