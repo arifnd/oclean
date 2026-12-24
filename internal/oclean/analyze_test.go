@@ -20,7 +20,7 @@ func runAnalyzeForTest(t *testing.T, args ...string) (int, string, string) {
 }
 
 func TestAnalyzeUpgradedReportUsesOnlyCurrentHistory(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "history #1?.db")
+	path := filepath.Join(t.TempDir(), testDBName("history #1?.db"))
 	db := openTestDB(t, path)
 	makeLegacyFixture(t, db)
 	makeCurrentFixture(t, db)
@@ -54,7 +54,7 @@ func TestAnalyzeUpgradedReportUsesOnlyCurrentHistory(t *testing.T) {
 }
 
 func TestAnalyzePartialUpgradeShowsNA(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "history #1?.db")
+	path := filepath.Join(t.TempDir(), testDBName("history #1?.db"))
 	db := openTestDB(t, path)
 	makeLegacyFixture(t, db)
 	execScript(t, db, `CREATE TABLE session_v2(id TEXT, time_created INTEGER)`)
@@ -76,7 +76,7 @@ func TestAnalyzePartialUpgradeShowsNA(t *testing.T) {
 }
 
 func TestAnalyzeEmptyHistoryOmitsLargestMessages(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "history #1?.db")
+	path := filepath.Join(t.TempDir(), testDBName("history #1?.db"))
 	db := openTestDB(t, path)
 	makeLegacyFixture(t, db)
 	execScript(t, db, `

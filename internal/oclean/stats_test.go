@@ -6,10 +6,18 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
+
+func testDBName(name string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ReplaceAll(name, "?", "_")
+	}
+	return name
+}
 
 func openTestDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
@@ -63,7 +71,7 @@ func makeCurrentFixture(t *testing.T, db *sql.DB) {
 }
 
 func TestStatsLegacy(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "history #1?.db")
+	path := filepath.Join(t.TempDir(), testDBName("history #1?.db"))
 	db := openTestDB(t, path)
 	makeLegacyFixture(t, db)
 
@@ -90,7 +98,7 @@ func TestStatsLegacy(t *testing.T) {
 }
 
 func TestStatsCurrent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "history #1?.db")
+	path := filepath.Join(t.TempDir(), testDBName("history #1?.db"))
 	db := openTestDB(t, path)
 	makeCurrentFixture(t, db)
 
@@ -129,7 +137,7 @@ func TestStatsCurrent(t *testing.T) {
 }
 
 func TestStatsUpgradedOnlyCurrent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "history #1?.db")
+	path := filepath.Join(t.TempDir(), testDBName("history #1?.db"))
 	db := openTestDB(t, path)
 	makeLegacyFixture(t, db)
 	makeCurrentFixture(t, db)
@@ -159,7 +167,7 @@ func TestStatsUpgradedOnlyCurrent(t *testing.T) {
 }
 
 func TestStatsEmptyCurrentDoesNotReviveLegacy(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "history #1?.db")
+	path := filepath.Join(t.TempDir(), testDBName("history #1?.db"))
 	db := openTestDB(t, path)
 	makeLegacyFixture(t, db)
 	execScript(t, db, `
@@ -185,7 +193,7 @@ func TestStatsEmptyCurrentDoesNotReviveLegacy(t *testing.T) {
 }
 
 func TestStatsPartialUpgradeNeverMixesLegacy(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "history #1?.db")
+	path := filepath.Join(t.TempDir(), testDBName("history #1?.db"))
 	db := openTestDB(t, path)
 	makeLegacyFixture(t, db)
 	execScript(t, db, `CREATE TABLE session_v2(id TEXT, time_created INTEGER)`)
@@ -211,7 +219,7 @@ func TestStatsPartialUpgradeNeverMixesLegacy(t *testing.T) {
 }
 
 func TestStatsWALCommittedOnly(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "wal #1?.db")
+	path := filepath.Join(t.TempDir(), testDBName("wal #1?.db"))
 	db := openTestDB(t, path)
 	db.SetMaxOpenConns(1)
 	var mode string

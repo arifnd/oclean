@@ -51,7 +51,7 @@ actual="$(tar -tzf "$archive_a" | LC_ALL=C sort)"
 
 tar_version="$(tar --version 2>/dev/null || true)"
 case "$tar_version" in
-  GNU\ tar*)
+  *"GNU tar"*)
     listing="$(tar --numeric-owner -tvzf "$archive_a")"
     printf '%s\n' "$listing" | awk '$2 != "0/0" { bad = 1 } END { exit bad ? 1 : 0 }' || fail "archive entries are not owned by uid/gid 0"
     ;;

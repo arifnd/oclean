@@ -17,7 +17,7 @@ TZ=UTC find "$stage_dir" -exec touch -t 202001010000 {} +
 
 tar_version="$(tar --version 2>/dev/null || true)"
 case "$tar_version" in
-  GNU\ tar*)
+  *"GNU tar"*)
     tar --sort=name --mtime='UTC 2020-01-01' --owner=0 --group=0 --numeric-owner -C "$parent" -cf - "$name" | gzip -n > "$archive"
     ;;
   *)

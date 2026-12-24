@@ -13,7 +13,7 @@ import (
 // TestRegressionLegacyTimestampAndCounts ports the legacy 1.x history fixture
 // check using a disposable synthetic database.
 func TestRegressionLegacyTimestampAndCounts(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "history #1?.db")
+	path := filepath.Join(t.TempDir(), testDBName("history #1?.db"))
 	db := openTestDB(t, path)
 	makeLegacyFixture(t, db)
 
@@ -38,7 +38,7 @@ func TestRegressionLegacyTimestampAndCounts(t *testing.T) {
 // TestRegressionCurrentBytesDatesAndChildren covers 2.x UTF-8 byte sizes,
 // session ages, child sessions, and largest-message ordering.
 func TestRegressionCurrentBytesDatesAndChildren(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "history #1?.db")
+	path := filepath.Join(t.TempDir(), testDBName("history #1?.db"))
 	db := openTestDB(t, path)
 	makeCurrentFixture(t, db)
 
@@ -72,7 +72,7 @@ func TestRegressionCurrentBytesDatesAndChildren(t *testing.T) {
 // TestRegressionUpgradedReportUsesOnlyCurrentHistory mirrors the upstream
 // upgraded-database report check.
 func TestRegressionUpgradedReportUsesOnlyCurrentHistory(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "history #1?.db")
+	path := filepath.Join(t.TempDir(), testDBName("history #1?.db"))
 	db := openTestDB(t, path)
 	makeLegacyFixture(t, db)
 	makeCurrentFixture(t, db)
@@ -104,7 +104,7 @@ func TestRegressionUpgradedReportUsesOnlyCurrentHistory(t *testing.T) {
 // TestRegressionEmptyCurrentHistoryDoesNotReviveLegacySessions verifies an
 // empty 2.x schema does not fall back to legacy rows.
 func TestRegressionEmptyCurrentHistoryDoesNotReviveLegacySessions(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "history #1?.db")
+	path := filepath.Join(t.TempDir(), testDBName("history #1?.db"))
 	db := openTestDB(t, path)
 	makeLegacyFixture(t, db)
 	execScript(t, db, `
@@ -131,7 +131,7 @@ func TestRegressionEmptyCurrentHistoryDoesNotReviveLegacySessions(t *testing.T) 
 // TestRegressionPartialUpgradeNeverMixesLegacyMessages verifies missing 2.x
 // tables warn and render N/A instead of falling back to legacy message rows.
 func TestRegressionPartialUpgradeNeverMixesLegacyMessages(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "history #1?.db")
+	path := filepath.Join(t.TempDir(), testDBName("history #1?.db"))
 	db := openTestDB(t, path)
 	makeLegacyFixture(t, db)
 	execScript(t, db, `CREATE TABLE session_v2(id TEXT, time_created INTEGER)`)
@@ -156,7 +156,7 @@ func TestRegressionPartialUpgradeNeverMixesLegacyMessages(t *testing.T) {
 // committed WAL data, ignores uncommitted rows, leaves bytes unchanged, and
 // does not disturb the writer's open transaction.
 func TestRegressionAnalyzeReadsOnlyCommittedWALRecords(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "wal #1?.db")
+	path := filepath.Join(t.TempDir(), testDBName("wal #1?.db"))
 	db := openTestDB(t, path)
 	db.SetMaxOpenConns(1)
 
@@ -232,7 +232,7 @@ func TestRegressionReadOnlyConnectionCannotCreateMissingDatabase(t *testing.T) {
 // nonzero, calls the checker once with the path, and creates no files.
 func TestRegressionRefuseBusyDatabase(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "history #1?.db")
+	path := filepath.Join(dir, testDBName("history #1?.db"))
 	db := openTestDB(t, path)
 	makeLegacyFixture(t, db)
 	_ = db.Close()
@@ -256,7 +256,7 @@ func TestRegressionRefuseBusyDatabase(t *testing.T) {
 // with backup keeps 1.x and 2.x tables intact and enables incremental vacuum + WAL.
 func TestRegressionVacuumAndBackupPreserveBothHistories(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "history #1?.db")
+	path := filepath.Join(dir, testDBName("history #1?.db"))
 	db := openTestDB(t, path)
 	makeLegacyFixture(t, db)
 	makeCurrentFixture(t, db)

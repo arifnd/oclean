@@ -98,7 +98,7 @@ func createStagingArea(dbPath string) (*stagingArea, error) {
 }
 
 func syncRegularFile(path string) error {
-	f, err := os.Open(path) // #nosec G304 -- path is a tracked internal staged database path.
+	f, err := os.OpenFile(path, os.O_RDWR, 0) // #nosec G304 -- path is a tracked internal staged database path.
 	if err != nil {
 		return err
 	}

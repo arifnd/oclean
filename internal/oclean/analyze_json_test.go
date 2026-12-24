@@ -49,7 +49,7 @@ type analyzeJSONTestDoc struct {
 }
 
 func TestAnalyzeJSONValidAndComplete(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "history #1?.db")
+	path := filepath.Join(t.TempDir(), testDBName("history #1?.db"))
 	db := openTestDB(t, path)
 	makeCurrentFixture(t, db)
 	_ = db.Close()

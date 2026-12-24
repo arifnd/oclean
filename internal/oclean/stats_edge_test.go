@@ -412,7 +412,7 @@ func TestFileDSNRelativeAndAbsolute(t *testing.T) {
 	if !strings.HasPrefix(dsn, "file:///") || !strings.HasSuffix(dsn, "/relative-test.db") {
 		t.Errorf("fileDSN(relative-test.db) = %q, want absolute file URI", dsn)
 	}
-	absPath := filepath.Join(t.TempDir(), "space #1?.db")
+	absPath := filepath.Join(t.TempDir(), testDBName("space #1?.db"))
 	dsn, err = fileDSN(absPath)
 	if err != nil {
 		t.Fatalf("fileDSN absolute: %v", err)
