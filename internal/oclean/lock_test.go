@@ -52,7 +52,7 @@ func TestFileVacuumLockLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat lock file: %v", err)
 	}
-	if fi.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Errorf("lock file mode = %o, want 600", fi.Mode().Perm())
 	}
 

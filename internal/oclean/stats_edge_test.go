@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -420,7 +421,11 @@ func TestFileDSNRelativeAndAbsolute(t *testing.T) {
 	if !strings.HasPrefix(dsn, "file:///") {
 		t.Errorf("fileDSN(abs) = %q, want file URI", dsn)
 	}
-	for _, escaped := range []string{"%20", "%23", "%3F"} {
+	escapedChars := []string{"%20", "%23"}
+	if runtime.GOOS != "windows" {
+		escapedChars = append(escapedChars, "%3F")
+	}
+	for _, escaped := range escapedChars {
 		if !strings.Contains(dsn, escaped) {
 			t.Errorf("fileDSN(abs) = %q, want escaped %s", dsn, escaped)
 		}

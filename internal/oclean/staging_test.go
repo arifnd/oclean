@@ -14,6 +14,20 @@ import (
 	"testing"
 )
 
+func fileInfoWithID(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("open for stat %s: %v", path, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	return info
+}
+
 func makeBloatedFixtureDB(t *testing.T, path string) {
 	t.Helper()
 	db := openTestDB(t, path)
@@ -51,10 +65,7 @@ func TestVacuumStagedSwapPreservesFullSchemaAndRenamesOriginal(t *testing.T) {
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatalf("chmod source: %v", err)
 	}
-	origInfo, err := os.Lstat(path)
-	if err != nil {
-		t.Fatalf("lstat source: %v", err)
-	}
+	origInfo := fileInfoWithID(t, path)
 	originalBytes, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read source: %v", err)
@@ -233,10 +244,7 @@ func TestVacuumPlantedSymlinkAtBackupPathNotFollowed(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.db")
 	makeBloatedFixtureDB(t, path)
-	origInfo, err := os.Lstat(path)
-	if err != nil {
-		t.Fatalf("lstat source: %v", err)
-	}
+	origInfo := fileInfoWithID(t, path)
 	victim := filepath.Join(dir, "victim.txt")
 	victimContent := []byte("do not touch")
 	if err := os.WriteFile(victim, victimContent, 0o600); err != nil {
@@ -326,10 +334,7 @@ func TestVacuumTwoStepSwapFallbackSucceeds(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.db")
 	makeBloatedFixtureDB(t, path)
-	origInfo, err := os.Lstat(path)
-	if err != nil {
-		t.Fatalf("lstat source: %v", err)
-	}
+	origInfo := fileInfoWithID(t, path)
 	swap := &controlledSwap{exchangeErr: errExchangeUnsupported}
 
 	r, out, errOut := newTestRunner("", &stubChecker{pids: []string{}})
@@ -545,8 +550,10 @@ func TestStagingAreaCleanupRemovesOnlyTrackedPaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("createStagingArea: %v", err)
 	}
-	if fi, err := os.Stat(stage.Dir); err != nil || fi.Mode().Perm() != 0o700 {
-		t.Fatalf("staging dir mode = %v err=%v, want 0700", fi, err)
+	if runtime.GOOS != "windows" {
+		if fi, err := os.Stat(stage.Dir); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("staging dir mode = %v err=%v, want 0700", fi, err)
+		}
 	}
 	if err := os.WriteFile(stage.DBPath, []byte("staged"), 0o600); err != nil {
 		t.Fatalf("write staged: %v", err)
@@ -939,10 +946,7 @@ func TestVacuumTwoStepNoBackupFallbackSucceeds(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.db")
 	makeBloatedFixtureDB(t, path)
-	origInfo, err := os.Lstat(path)
-	if err != nil {
-		t.Fatalf("lstat source: %v", err)
-	}
+	origInfo := fileInfoWithID(t, path)
 	swap := &controlledSwap{exchangeErr: errExchangeUnsupported}
 	r, out, errOut := newTestRunner("", &stubChecker{pids: []string{}})
 	r.Swap = swap
