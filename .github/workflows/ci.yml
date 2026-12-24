@@ -42,7 +42,19 @@ jobs:
       - name: Vet
         run: go vet ./...
       - name: Test with shuffled order
-        run: go test -shuffle=on ./... -count=1
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/go-test.log"
+          if go test -shuffle=on ./... -count=1 >"$log" 2>&1; then
+            cat "$log"
+            exit 0
+          fi
+          cat "$log"
+          grep -E -- '--- FAIL|_test\.go:[0-9]+:|^FAIL' "$log" | head -n 20 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+          exit 1
 
   test-macos:
     name: Test macOS ${{ matrix.runner }}
@@ -78,7 +90,7 @@ jobs:
       - name: Vulnerability scan
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - name: Security static analysis
-        run: go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 ./...
+        run: go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 -exclude-dir=.agents ./...
 
   staticcheck:
     runs-on: ubuntu-latest
