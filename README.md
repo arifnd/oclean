@@ -151,6 +151,7 @@ Use --min-shrink-percent=<value> to override.
 | Flag | Applies to | Meaning |
 | --- | --- | --- |
 | `--path <file>` | `analyze`, `vacuum` | Custom DB path instead of the default. |
+| `--json` | `analyze` | Emit a stable machine-readable JSON report to stdout; warnings remain on stderr. Additive fields may be added while existing field names remain stable. |
 | `--min-shrink-percent <0-100>` | `vacuum` | Minimum estimated reclaim percentage; default `50`; `0` allows any reclaim; rejects invalid values including `NaN`/`Inf`. |
 | `--force`, `-f` | `vacuum` | Skip confirmation prompt only. Does not bypass threshold or safety checks. |
 | `--no-backup` | `vacuum` | Remove the old DB after final verification instead of keeping the renamed backup. **Irreversible.** |
@@ -164,6 +165,7 @@ Examples:
 ```bash
 oclean analyze
 oclean analyze --path /tmp/my.db
+oclean analyze --json --path /tmp/my.db
 oclean vacuum
 oclean vacuum --force
 oclean vacuum --min-shrink-percent=25

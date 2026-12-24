@@ -58,6 +58,7 @@ type Runner struct {
 
 type analyzeOptions struct {
 	path string
+	json bool
 }
 
 type vacuumOptions struct {
@@ -221,6 +222,7 @@ func (r *Runner) parseAnalyze(args []string, rootNoColor bool) (analyzeOptions, 
 	fs := flag.NewFlagSet("oclean analyze", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&opts.path, "path", "", "path to opencode.db")
+	fs.BoolVar(&opts.json, "json", false, "emit JSON report")
 	fs.BoolVar(&noColor, "no-color", false, "disable colored output")
 	fs.BoolVar(&help, "help", false, "show help")
 	fs.BoolVar(&help, "h", false, "show help")
@@ -337,16 +339,19 @@ func (r *Runner) printAnalyzeHelp() {
 	fmt.Fprintf(r.Out, `oclean analyze — inspect the OpenCode database (read-only, safe)
 
 Usage:
-  oclean analyze [--path <file>] [--no-color]
+  oclean analyze [--path <file>] [--no-color] [--json]
 
 Options:
   --path <file>   Path to opencode.db (default: %s)
+  --json          Emit a machine-readable JSON report to stdout. Warnings
+                  and errors still go to stderr.
   --no-color      Disable colored output.
   -h, --help      Show this help.
 
 Examples:
   oclean analyze
   oclean analyze --path /tmp/my.db
+  oclean analyze --json --path /tmp/my.db
 
 This command only reads the database and never changes it. It is safe to run
 while OpenCode is running. Use 'oclean vacuum' to preview and reclaim space.

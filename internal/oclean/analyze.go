@@ -38,6 +38,18 @@ func (r *Runner) runAnalyze(ctx context.Context, opts analyzeOptions) error {
 		}
 	}
 
+	if opts.json {
+		if err := writeAnalyzeJSON(r.Out, stats); err != nil {
+			return &RunError{
+				Kind:    ErrDatabaseRead,
+				Path:    dbPath,
+				Err:     err,
+				Message: fmt.Sprintf("Failed to write JSON report: %v", err),
+			}
+		}
+		return nil
+	}
+
 	r.renderReport(stats, time.Since(start))
 	return nil
 }
