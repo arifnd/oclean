@@ -159,6 +159,24 @@ func TestHelp(t *testing.T) {
 		}
 	})
 
+	t.Run("analyze and vacuum help avoid unix-only tool instructions", func(t *testing.T) {
+		for _, args := range [][]string{{"analyze", "--help"}, {"vacuum", "--help"}} {
+			code, out, errOut := run(args...)
+			if code != 0 {
+				t.Fatalf("%v exit code = %d, want 0 (stderr %q)", args, code, errOut)
+			}
+			lower := strings.ToLower(out)
+			for _, forbidden := range []string{"install fuser", "install pgrep", "pgrep is not available", "fuser is not installed"} {
+				if strings.Contains(lower, forbidden) {
+					t.Errorf("%v help contains Unix-only tool instruction %q:\n%s", args, forbidden, out)
+				}
+			}
+			if args[0] == "analyze" && (strings.Contains(lower, "fuser") || strings.Contains(lower, "pgrep")) {
+				t.Errorf("analyze help mentions Unix-only process tool:\n%s", out)
+			}
+		}
+	})
+
 	t.Run("vacuum help", func(t *testing.T) {
 		code, out, errOut := run("vacuum", "--help")
 		if code != 0 {
