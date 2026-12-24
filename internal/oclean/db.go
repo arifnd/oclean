@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strings"
 )
 
 func fileDSN(dbPath string) (string, error) {
@@ -13,7 +14,11 @@ func fileDSN(dbPath string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve database path %q: %w", dbPath, err)
 	}
-	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
+	slashPath := filepath.ToSlash(abs)
+	if filepath.VolumeName(abs) != "" && !strings.HasPrefix(slashPath, "/") {
+		slashPath = "/" + slashPath
+	}
+	u := url.URL{Scheme: "file", Path: slashPath}
 	return u.String(), nil
 }
 
