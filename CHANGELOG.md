@@ -11,6 +11,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Universal macOS release archive (`oclean_<version>_darwin_universal.tar.gz`) built and smoke-tested on native Intel and Apple Silicon runners, with minimum macOS 13.0, lipo, ad-hoc signature, archive mode, and timestamp checks.
 - Native Windows vacuum safety guards using Toolhelp process snapshots and Restart Manager open-handle detection.
 - CI jobs for Windows tests, on-demand Intel/Apple Silicon macOS tests, installer/shell checks, and security scans ignoring local agent skills.
+- GitHub build provenance attestations for every release archive, with `gh attestation verify` documentation and offline checksums retained.
 
 ### Changed
 

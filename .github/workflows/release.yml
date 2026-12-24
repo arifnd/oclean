@@ -19,6 +19,10 @@ jobs:
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     env:
       VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
       CGO_ENABLED: "0"
@@ -86,6 +90,10 @@ jobs:
           "$binary" analyze --help >/dev/null
           "$binary" vacuum --help >/dev/null
           echo "$got"
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ env.ARCHIVE }}
       - name: Upload archive
         uses: actions/upload-artifact@v4
         with:
@@ -194,6 +202,10 @@ jobs:
     name: Build universal darwin archive
     needs: build-darwin-slice
     runs-on: macos-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     env:
       VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
       EXPECTED_MIN_MACOS: "13.0"
@@ -340,6 +352,10 @@ jobs:
           else
             echo "Skipping x86_64 slice execution on $host_arch; the Intel slice was smoke-tested in build-darwin-slice."
           fi
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ env.ARCHIVE }}
       - name: Upload universal archive
         uses: actions/upload-artifact@v4
         with:

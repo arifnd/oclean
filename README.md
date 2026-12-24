@@ -87,6 +87,14 @@ shasum -a 256 -c checksums.txt       # macOS
 
 On Windows, compare `Get-FileHash <archive> -Algorithm SHA256` with the matching line in `checksums.txt`. Then extract the archive and run `oclean --version` to confirm it matches the release tag.
 
+Each release archive also has a GitHub build provenance attestation. With the GitHub CLI installed and authenticated, verify it against the repository:
+
+```bash
+gh attestation verify oclean_<version>_darwin_universal.tar.gz -R arifnd/oclean
+```
+
+Checksums remain supported for offline verification. See [docs/verifying-releases.md](docs/verifying-releases.md) for details and failure recovery.
+
 ## Build and run
 
 Requires Go 1.27+ (`go.mod`). SQLite is pure Go (`modernc.org/sqlite`); no C compiler/CGO.
