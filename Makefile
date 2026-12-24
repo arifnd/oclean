@@ -5,8 +5,9 @@ VERSION_LDFLAGS := -X oclean/internal/oclean.Version=$(VERSION)
 GOVULNCHECK_VERSION ?= v1.11.0
 STATICCHECK_VERSION ?= v0.8.2
 GOSEC_VERSION ?= v2.30.0
+ACTIONLINT_VERSION ?= v1.7.12
 
-.PHONY: build release release-check test test-race vet fmt fmt-check cover smoke security staticcheck ci-local clean
+.PHONY: build release release-check test test-race vet fmt fmt-check cover smoke security staticcheck check-scripts ci-local clean
 
 build:
 	go build -ldflags "$(VERSION_LDFLAGS)" -o $(BINARY) ./cmd/oclean
@@ -78,7 +79,13 @@ security:
 staticcheck:
 	go run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) ./...
 
-ci-local: fmt-check vet test-race cover smoke
+check-scripts:
+	@for script in scripts/*.sh; do sh -n "$$script"; done
+	shellcheck scripts/*.sh
+	sh scripts/test-package-release.sh
+	go run github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION) .github/workflows/*.yml
+
+ci-local: fmt-check vet test-race cover smoke check-scripts
 
 clean:
 	rm -f $(BINARY)

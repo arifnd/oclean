@@ -76,6 +76,12 @@ jobs:
         run: go vet ./...
       - name: Test with shuffled order
         run: go test -shuffle=on ./... -count=1
+      - name: Test release packaging scripts
+        run: |
+          for script in scripts/*.sh; do sh -n "$script"; done
+          sh scripts/test-package-release.sh
+      - name: Lint workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/*.yml
 
   security:
     runs-on: ubuntu-latest
@@ -106,15 +112,19 @@ jobs:
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 
   installer:
-    name: Installer
+    name: Installer and scripts
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
       - name: Check shell syntax
         run: |
-          sh -n scripts/install.sh
-          sh -n scripts/test-install.sh
+          for script in scripts/*.sh; do sh -n "$script"; done
       - name: Install ShellCheck
         run: |
           set -euo pipefail
@@ -124,9 +134,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y shellcheck
       - name: ShellCheck
-        run: shellcheck scripts/install.sh scripts/test-install.sh
+        run: shellcheck scripts/*.sh
       - name: Test installer
         run: sh scripts/test-install.sh
+      - name: Test release packaging
+        run: sh scripts/test-package-release.sh
+      - name: Lint workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/*.yml
 
   build:
     runs-on: ubuntu-latest
