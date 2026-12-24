@@ -29,11 +29,53 @@ Credit for the original idea, safety flow, and report concept goes to the upstre
 
 Built-in help: `oclean --help`, `oclean analyze --help`, `oclean vacuum --help`. Check the build version with `oclean --version` or `oclean version`. Release history is in [CHANGELOG.md](CHANGELOG.md).
 
-## Download
+## Install
 
-Prebuilt binaries for Linux, macOS, and Windows (amd64 and arm64) are attached to each tagged release on the repository's GitHub Releases page. Each release publishes:
+### macOS
 
-- `oclean_<version>_<os>_<arch>.tar.gz` for Linux/macOS, or `.zip` for Windows, containing the binary, `LICENSE`, and `README.md`
+The supported minimum macOS version is **macOS 13.0 (Ventura)**. Check your version with `sw_vers -productVersion`.
+
+The recommended install is the one-command installer. It detects macOS and CPU architecture, downloads the universal archive (Intel `x86_64` and Apple Silicon `arm64`), verifies the SHA-256 checksum, installs to `~/.local/bin`, and prints `PATH` guidance if needed:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/arifnd/oclean/main/scripts/install.sh | sh
+```
+
+Install a specific release or choose another directory:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/arifnd/oclean/main/scripts/install.sh | sh -s -- --version v0.1.0
+curl -fsSL https://raw.githubusercontent.com/arifnd/oclean/main/scripts/install.sh | sh -s -- --dir /usr/local/bin
+```
+
+The installer uses `curl`, so it does not normally attach the Gatekeeper quarantine attribute. You do not need `sudo` for the default `~/.local/bin` location.
+
+Manual install from the GitHub Releases page:
+
+```bash
+# Download the universal archive and checksums.txt into one directory, then:
+shasum -a 256 -c checksums.txt
+tar -xzf oclean_<version>_darwin_universal.tar.gz
+mkdir -p "$HOME/.local/bin"
+install -m 0755 oclean_<version>_darwin_universal/oclean "$HOME/.local/bin/oclean"
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+The universal macOS archive works on both Intel and Apple Silicon Macs; you do not need to pick an architecture. Use `uname -m` only for troubleshooting (`x86_64` is Intel, `arm64` is Apple Silicon).
+
+If you prefer building from source and already have Go 1.27+:
+
+```bash
+go build -o oclean ./cmd/oclean
+./oclean --version
+```
+
+### Linux and Windows
+
+Prebuilt binaries for Linux (amd64, arm64) and Windows (amd64, arm64) are attached to each tagged release on the repository's GitHub Releases page. Each release publishes:
+
+- `oclean_<version>_linux_<arch>.tar.gz` and `oclean_<version>_windows_<arch>.zip` containing the binary, `LICENSE`, and `README.md`
+- `oclean_<version>_darwin_universal.tar.gz` for macOS
 - `checksums.txt` with SHA-256 hashes for every archive
 
 Verify the archive before running it:
@@ -152,6 +194,18 @@ oclean vacuum --no-backup --force   # irreversible
 - **Swap recovery required**: follow the recorded paths/steps printed in the error while OpenCode is closed, then remove the marker.
 - **Below 50% threshold**: use `--min-shrink-percent=<value>` only if you still want a rebuild.
 
+### macOS-specific troubleshooting
+
+- **`"oclean" cannot be opened because the developer cannot be verified`**, **`"oclean" is damaged and can't be opened`**, or the process is killed on launch: a browser download attached `com.apple.quarantine` to the binary, and the ad-hoc signed release is not notarized. Prefer the one-command installer above (downloads via `curl`), or after verifying the SHA-256 checksum remove the quarantine attribute for that file only:
+  ```bash
+  xattr -d com.apple.quarantine ./oclean
+  ```
+  Do not disable Gatekeeper globally (for example with `spctl --master-disable`). If you use System Settings, allow only the specific `oclean` binary.
+- **`bad CPU type in executable`** or **`exec format error`**: you downloaded an archive for the wrong CPU architecture or Rosetta is not installed. Download `oclean_<version>_darwin_universal.tar.gz` or use the installer, which selects the universal archive automatically. Check with `uname -m`.
+- **Unsupported macOS version / `cannot be opened because it was created by a newer version of macOS` / `dyld` load errors**: the binary requires macOS 13.0 or later. Check with `sw_vers -productVersion` and upgrade macOS, or build from source with Go 1.27+.
+- **`permission denied`**: make the binary executable with `chmod +x ./oclean`, or install it with `install -m 0755` into a directory on `PATH`.
+- **`oclean: command not found`**: `~/.local/bin` is not on `PATH`. Add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile, or run `~/.local/bin/oclean --version`.
+
 ## Development
 
 ```bash
@@ -171,9 +225,9 @@ CI (`.github/workflows/ci.yml`) runs formatting, vet, `go test -race -shuffle=on
 ## Releasing
 
 1. Update `CHANGELOG.md` with a dated `[X.Y.Z]` section, commit it, then create and push a SemVer tag: `git tag -a vX.Y.Z -m "vX.Y.Z"` and `git push origin vX.Y.Z`.
-2. The `Release` workflow builds Linux, macOS, and Windows archives for amd64 and arm64, generates `checksums.txt`, extracts release notes from the matching `CHANGELOG.md` section (falling back to generated notes), and publishes a non-draft GitHub Release titled with the tag. Re-running the workflow for the same tag intentionally replaces assets and refreshes notes.
-3. For a dry run without publishing, start the `Release` workflow manually (`workflow_dispatch`); it builds and uploads workflow artifacts only.
-4. After pushing a real tag, wait for the `Release` workflow to finish, then verify the release title, notes, all six archives, and `checksums.txt`. Download one archive, verify its checksum, confirm `oclean --version` matches the tag, and run help plus `analyze` against a synthetic database only.
+2. The `Release` workflow builds Linux amd64/arm64 and Windows amd64/arm64 archives plus one universal macOS archive (`oclean_<version>_darwin_universal.tar.gz`), generates `checksums.txt`, extracts release notes from the matching `CHANGELOG.md` section (falling back to generated notes), and publishes a non-draft GitHub Release titled with the tag. Re-running the workflow for the same tag intentionally replaces assets and refreshes notes.
+3. For a dry run without publishing, start the `Release` workflow manually (`workflow_dispatch`); it builds and uploads workflow artifacts only. The macOS jobs run natively on `macos-15-intel` and `macos-latest`, verify the minimum macOS version (`13.0`), lipo architecture, ad-hoc code signature, archive mode and timestamps, and execute the packaged binary smoke tests.
+4. After pushing a real tag, wait for the `Release` workflow to finish, then verify the release title, notes, all five archives, and `checksums.txt`. Download one archive, verify its checksum, confirm `oclean --version` matches the tag, and run help plus `analyze` against a synthetic database only.
 
 Local preflight: `make release-check VERSION=v0.1.0` builds the stripped binary, verifies `--version` and help smoke checks, and confirms `CHANGELOG.md` has the matching version section.
 
