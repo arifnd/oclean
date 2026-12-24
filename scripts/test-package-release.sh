@@ -93,4 +93,34 @@ if "$package_script" >/dev/null 2>&1; then
   fail "package script accepted missing arguments"
 fi
 
-printf 'package release tests passed on %s/%s\n' "$(uname -s)" "$(uname -m)"
+# Mutation tests: prove that timestamp or mode regressions fail with a clear
+# message. The copied test script skips this section to avoid recursion.
+if [ "${OCLEAN_SKIP_MUTATION_TESTS:-0}" != "1" ]; then
+  mutant_dir="$root/mutant-mode"
+  mkdir -p "$mutant_dir"
+  cp "$package_script" "$mutant_dir/package-release.sh"
+  cp "$script_dir/test-package-release.sh" "$mutant_dir/test-package-release.sh"
+  # shellcheck disable=SC2016
+  sed 's|^stage_dir="\$1"|stage_dir="$1"; chmod 0644 "$stage_dir/oclean"|' \
+    "$package_script" > "$mutant_dir/package-release.sh"
+  if output="$(OCLEAN_SKIP_MUTATION_TESTS=1 sh "$mutant_dir/test-package-release.sh" 2>&1)"; then
+    fail "mode mutation unexpectedly passed"
+  fi
+  printf '%s\n' "$output" | grep -q 'extracted oclean binary is not executable' ||
+    fail "mode mutation failed without clear message: $output"
+
+  mutant_dir="$root/mutant-timestamp"
+  mkdir -p "$mutant_dir"
+  cp "$package_script" "$mutant_dir/package-release.sh"
+  cp "$script_dir/test-package-release.sh" "$mutant_dir/test-package-release.sh"
+  sed -e 's|touch -t 202001010000|touch -t 203001010000|' \
+    -e "s|--mtime='UTC 2020-01-01'|--mtime='UTC 2030-01-01'|" \
+    "$package_script" > "$mutant_dir/package-release.sh"
+  if output="$(OCLEAN_SKIP_MUTATION_TESTS=1 sh "$mutant_dir/test-package-release.sh" 2>&1)"; then
+    fail "timestamp mutation unexpectedly passed"
+  fi
+  printf '%s\n' "$output" | grep -q 'unexpected timestamp' ||
+    fail "timestamp mutation failed without clear message: $output"
+fi
+
+printf 'package release tests passed on %s/%s (including mutation checks)\n' "$(uname -s)" "$(uname -m)"
