@@ -18,33 +18,22 @@ permissions:
 jobs:
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     env:
       VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
       CGO_ENABLED: "0"
-      EXPECTED_MIN_MACOS: "13.0"
     strategy:
       fail-fast: false
       matrix:
         include:
           - goos: linux
             goarch: amd64
-            runner: ubuntu-latest
           - goos: linux
             goarch: arm64
-            runner: ubuntu-latest
           - goos: windows
             goarch: amd64
-            runner: ubuntu-latest
           - goos: windows
             goarch: arm64
-            runner: ubuntu-latest
-          - goos: darwin
-            goarch: amd64
-            runner: macos-15-intel
-          - goos: darwin
-            goarch: arm64
-            runner: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -97,50 +86,58 @@ jobs:
           "$binary" analyze --help >/dev/null
           "$binary" vacuum --help >/dev/null
           echo "$got"
-      - name: Smoke test native macOS archive
-        if: matrix.goos == 'darwin'
+      - name: Upload archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: oclean_${{ env.VERSION }}_${{ matrix.goos }}_${{ matrix.goarch }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+
+  build-darwin-slice:
+    name: Build darwin/${{ matrix.goarch }} slice
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+      CGO_ENABLED: "0"
+      EXPECTED_MIN_MACOS: "13.0"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goarch: amd64
+            runner: macos-15-intel
+          - goarch: arm64
+            runner: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Validate version
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Version '$VERSION' must be a v-prefixed SemVer tag such as v0.1.0." >&2
+            exit 1
+          fi
+          echo "Building $VERSION"
+      - name: Build darwin slice
         env:
           GOARCH: ${{ matrix.goarch }}
         run: |
           set -euo pipefail
-          stage="oclean_${VERSION}_darwin_${GOARCH}"
-          archive="dist/${stage}.tar.gz"
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          tar -xzf "$archive" -C "$tmp"
-
-          entries="$(tar -tzf "$archive" | cut -d/ -f1 | sort -u)"
-          if [ "$entries" != "$stage" ]; then
-            echo "::error::unexpected archive entries: $entries" >&2
-            exit 1
-          fi
-
-          test_root="$tmp/$stage"
-          binary="$test_root/oclean"
-          for required in "$binary" "$test_root/LICENSE" "$test_root/README.md"; do
-            if [ ! -f "$required" ]; then
-              echo "::error::missing archive file: $required" >&2
-              exit 1
-            fi
-          done
-
-          if [ ! -x "$binary" ]; then
-            echo "::error::extracted binary is not executable" >&2
-            exit 1
-          fi
-          mode="$(stat -f '%Lp' "$binary")"
-          if [ "$mode" != "755" ]; then
-            echo "::error::extracted binary mode is $mode, want 755" >&2
-            exit 1
-          fi
-
-          for file in "$binary" "$test_root/LICENSE" "$test_root/README.md"; do
-            mtime="$(TZ=UTC stat -f '%Sm' -t '%Y-%m-%d' "$file")"
-            if [ "$mtime" != "2020-01-01" ]; then
-              echo "::error::unexpected archive timestamp for $file: $mtime" >&2
-              exit 1
-            fi
-          done
+          mkdir -p dist
+          go build -trimpath -ldflags "-s -w -X oclean/internal/oclean.Version=${VERSION}" -o "dist/oclean-${GOARCH}" ./cmd/oclean
+          chmod 0755 "dist/oclean-${GOARCH}"
+      - name: Smoke test native darwin slice
+        env:
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          binary="dist/oclean-${GOARCH}"
 
           arch_info="$(lipo -info "$binary")"
           echo "$arch_info"
@@ -186,16 +183,173 @@ jobs:
           "$binary" analyze --help >/dev/null
           "$binary" vacuum --help >/dev/null
           echo "$got"
-      - name: Upload archive
+      - name: Upload darwin slice
         uses: actions/upload-artifact@v4
         with:
-          name: oclean_${{ env.VERSION }}_${{ matrix.goos }}_${{ matrix.goarch }}
+          name: darwin-slice-${{ matrix.goarch }}
+          path: dist/oclean-${{ matrix.goarch }}
+          if-no-files-found: error
+
+  build-darwin-universal:
+    name: Build universal darwin archive
+    needs: build-darwin-slice
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+      EXPECTED_MIN_MACOS: "13.0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Download darwin slices
+        uses: actions/download-artifact@v4
+        with:
+          pattern: darwin-slice-*
+          path: slices
+          merge-multiple: true
+      - name: Validate version
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Version '$VERSION' must be a v-prefixed SemVer tag such as v0.1.0." >&2
+            exit 1
+          fi
+          echo "Building $VERSION"
+      - name: Build universal binary and package
+        run: |
+          set -euo pipefail
+          stage="oclean_${VERSION}_darwin_universal"
+          archive="dist/${stage}.tar.gz"
+          binary="dist/${stage}/oclean"
+          mkdir -p "dist/${stage}"
+
+          for arch in amd64 arm64; do
+            if [ ! -f "slices/oclean-${arch}" ]; then
+              echo "::error::missing darwin slice for $arch" >&2
+              exit 1
+            fi
+          done
+
+          lipo -create slices/oclean-amd64 slices/oclean-arm64 -output "$binary"
+          chmod 0755 "$binary"
+          codesign --force --sign - "$binary"
+          codesign --verify --strict --verbose=2 "$binary"
+
+          arch_info="$(lipo -info "$binary")"
+          echo "$arch_info"
+          for expected_arch in x86_64 arm64; do
+            case "$arch_info" in
+              *" $expected_arch"*) ;;
+              *)
+                echo "::error::expected architecture $expected_arch in '$arch_info'" >&2
+                exit 1
+                ;;
+            esac
+          done
+
+          minos="$(vtool -show-build "$binary" | awk '$1 == "minos" {print $2}' | sort -u)"
+          echo "Minimum macOS version: $minos"
+          if [ "$minos" != "$EXPECTED_MIN_MACOS" ]; then
+            echo "::error::minimum macOS version is '$minos', want '$EXPECTED_MIN_MACOS'" >&2
+            exit 1
+          fi
+
+          cp LICENSE README.md "dist/${stage}/"
+          ./scripts/package-release.sh "dist/${stage}" "$archive"
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+      - name: Smoke test universal macOS archive
+        run: |
+          set -euo pipefail
+          stage="oclean_${VERSION}_darwin_universal"
+          archive="dist/${stage}.tar.gz"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          tar -xzf "$archive" -C "$tmp"
+
+          entries="$(tar -tzf "$archive" | cut -d/ -f1 | sort -u)"
+          if [ "$entries" != "$stage" ]; then
+            echo "::error::unexpected archive entries: $entries" >&2
+            exit 1
+          fi
+
+          test_root="$tmp/$stage"
+          binary="$test_root/oclean"
+          for required in "$binary" "$test_root/LICENSE" "$test_root/README.md"; do
+            if [ ! -f "$required" ]; then
+              echo "::error::missing archive file: $required" >&2
+              exit 1
+            fi
+          done
+
+          if [ ! -x "$binary" ]; then
+            echo "::error::extracted binary is not executable" >&2
+            exit 1
+          fi
+          mode="$(stat -f '%Lp' "$binary")"
+          if [ "$mode" != "755" ]; then
+            echo "::error::extracted binary mode is $mode, want 755" >&2
+            exit 1
+          fi
+
+          for file in "$binary" "$test_root/LICENSE" "$test_root/README.md"; do
+            mtime="$(TZ=UTC stat -f '%Sm' -t '%Y-%m-%d' "$file")"
+            if [ "$mtime" != "2020-01-01" ]; then
+              echo "::error::unexpected archive timestamp for $file: $mtime" >&2
+              exit 1
+            fi
+          done
+
+          arch_info="$(lipo -info "$binary")"
+          echo "$arch_info"
+          for expected_arch in x86_64 arm64; do
+            case "$arch_info" in
+              *" $expected_arch"*) ;;
+              *)
+                echo "::error::expected architecture $expected_arch in '$arch_info'" >&2
+                exit 1
+                ;;
+            esac
+          done
+
+          codesign --verify --strict --verbose=2 "$binary"
+
+          minos="$(vtool -show-build "$binary" | awk '$1 == "minos" {print $2}' | sort -u)"
+          echo "Minimum macOS version: $minos"
+          if [ "$minos" != "$EXPECTED_MIN_MACOS" ]; then
+            echo "::error::minimum macOS version is '$minos', want '$EXPECTED_MIN_MACOS'" >&2
+            exit 1
+          fi
+
+          got="$("$binary" --version)"
+          if [ "$got" != "oclean ${VERSION}" ]; then
+            echo "::error::version mismatch: got '$got', want 'oclean ${VERSION}'" >&2
+            exit 1
+          fi
+          "$binary" --help >/dev/null
+          "$binary" analyze --help >/dev/null
+          "$binary" vacuum --help >/dev/null
+          echo "$got"
+
+          host_arch="$(uname -m)"
+          if [ "$host_arch" = "arm64" ] && arch -x86_64 /usr/bin/true 2>/dev/null; then
+            got_x86="$(arch -x86_64 "$binary" --version)"
+            if [ "$got_x86" != "oclean ${VERSION}" ]; then
+              echo "::error::x86_64 version mismatch: got '$got_x86', want 'oclean ${VERSION}'" >&2
+              exit 1
+            fi
+            echo "x86_64 slice: $got_x86"
+          else
+            echo "Skipping x86_64 slice execution on $host_arch; the Intel slice was smoke-tested in build-darwin-slice."
+          fi
+      - name: Upload universal archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: oclean_${{ env.VERSION }}_darwin_universal
           path: ${{ env.ARCHIVE }}
           if-no-files-found: error
 
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, build-darwin-universal]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
